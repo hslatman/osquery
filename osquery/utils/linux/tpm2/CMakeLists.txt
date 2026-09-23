@@ -13,6 +13,7 @@ function(generateOsqueryUtilsLinuxTpm2)
   set(public_header_files
     constants.h
     marshal.h
+    device.h
   )
 
   # Deliberately a separate target from osquery_utils_linux, which PUBLIC-links
@@ -23,6 +24,7 @@ function(generateOsqueryUtilsLinuxTpm2)
     ${public_header_files}
 
     marshal.cpp
+    device.cpp
   )
 
   target_link_libraries(osquery_utils_linux_tpm2 PUBLIC
