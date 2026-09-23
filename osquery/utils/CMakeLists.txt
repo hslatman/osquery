@@ -175,6 +175,7 @@ function(generateOsqueryUtilsUtilstestsTest)
   if(DEFINED PLATFORM_LINUX)
     list(APPEND source_files
       tests/linux/tpm2_marshal_tests.cpp
+      tests/linux/tpm2_device_tests.cpp
     )
   endif()
 
