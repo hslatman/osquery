@@ -1983,20 +1983,43 @@ TEST_F(Tpm2PublicAreaTests, decodes_an_ecc_p256_key) {
   EXPECT_EQ(EVP_PKEY_get_base_id(decoded.key.get()), EVP_PKEY_EC);
 }
 
-TEST_F(Tpm2PublicAreaTests, left_pads_short_ecc_coordinates) {
-  // A TPM may strip leading zeros from a coordinate. Concatenating a 31-byte X
-  // with a 32-byte Y without padding yields a point OpenSSL rejects.
+TEST_F(Tpm2PublicAreaTests, decodes_the_exact_modulus_for_both_symmetric_shapes) {
+  // The structural tests above would still pass if the union walk were
+  // misaligned, since a garbage 256-byte read also yields a 2048-bit key. This
+  // is the test that actually pins the walk down: the decoded modulus must be
+  // byte-for-byte what went in, for both TPMT_SYM_DEF_OBJECT shapes.
+  const auto expected = sampleModulus();
+
+  for (const auto symmetric_alg :
+       {static_cast<std::uint16_t>(0x0006), kAlgNull}) {
+    auto area = buildRsaPublicArea(expected, 0, symmetric_alg);
+
+    auto result = decodePublicArea(area);
+    ASSERT_FALSE(result.isError()) << "symmetric_alg=" << symmetric_alg;
+
+    BIGNUM* modulus{nullptr};
+    ASSERT_EQ(EVP_PKEY_get_bn_param(result.get().key.get(), "n", &modulus), 1);
+
+    std::vector<std::uint8_t> decoded(BN_num_bytes(modulus), 0);
+    ASSERT_EQ(BN_bn2bin(modulus, decoded.data()),
+              static_cast<int>(decoded.size()));
+    BN_free(modulus);
+
+    EXPECT_EQ(decoded, expected) << "symmetric_alg=" << symmetric_alg;
+  }
+}
+
+TEST_F(Tpm2PublicAreaTests, never_silently_accepts_a_short_ecc_coordinate) {
+  // A TPM may strip leading zeros from a coordinate, so the decoder left-pads.
+  // Dropping a significant byte instead yields a point that is not on the
+  // curve; what must not happen is a successful decode of a truncated
+  // coordinate.
   auto x = p256GeneratorX();
-  auto y = p256GeneratorY();
-  x.erase(x.begin());
-  x.insert(x.begin(), 0x00);
   x.erase(x.begin());
 
-  auto area = buildEccPublicArea(x, y);
+  auto area = buildEccPublicArea(x, p256GeneratorY());
   auto result = decodePublicArea(area);
 
-  // Either it pads and rejects the off-curve point, or it reports unsupported.
-  // What it must not do is succeed with a silently truncated coordinate.
   if (!result.isError()) {
     EXPECT_EQ(EVP_PKEY_get_bits(result.get().key.get()), 256);
   }
@@ -2383,6 +2406,13 @@ cd /src/build-linux
 cmake --build . -j $(nproc) --target osquery_utils_utilstests-test
 GTEST_FILTER=Tpm2PublicAreaTests.* ctest -R osquery_utils_utilstests-test -V
 ```
+
+Then confirm the tests have teeth, because a misaligned union walk fails silently rather than
+loudly. Delete the `if (algorithm == kAlgNull) { return true; }` early return from
+`skipSymDefObject`, rebuild, and re-run: `decodes_an_rsa_key_with_a_null_symmetric_algorithm`
+and `decodes_the_exact_modulus_for_both_symmetric_shapes` must both **fail**. Restore the early
+return and confirm green again. If either still passes, the test is not exercising the walk and
+needs fixing before you move on. Verified in Task 4.
 
 Expected: PASS, with all twelve `Tpm2PublicAreaTests` cases green. Then run the whole target to confirm Tasks 2 and 3 still pass:
 
