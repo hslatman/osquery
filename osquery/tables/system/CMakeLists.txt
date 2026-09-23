@@ -21,6 +21,7 @@ function(generateOsqueryTablesSystemSystemtable)
     ssh_keys.cpp
     ssh_configs.cpp
     system_utils.cpp
+    tpm_ek.cpp
     uptime.cpp
   )
 
@@ -335,6 +336,7 @@ function(generateOsqueryTablesSystemSystemtable)
     secureboot.hpp
     smbios_utils.h
     system_utils.h
+    tpm_ek.hpp
     user_groups.h
   )
 
