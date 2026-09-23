@@ -20,7 +20,16 @@
 - **No `TPM2_CreatePrimary`.** No auth sessions beyond the fixed password auth area required by `TPM2_NV_Read`.
 - **CMake requires a listed source file to exist at configure time.** Adding a `.cpp` to a `CMakeLists.txt` before writing it does not produce a link error — it produces `CMake Error: Cannot find source file`, and the generate step fails before anything compiles. So each task's red state creates the `.cpp` as a **stub** first: the license header, the necessary `#include`, and an empty namespace with a comment. The build then proceeds to a genuine undefined-symbol link failure, which is the red state that actually proves the test is exercising the code. Verified in Task 1 against this tree.
 - **Every file starts with the osquery license header** (copy verbatim from any existing source file: `Copyright (c) 2014-present, The osquery authors`, `SPDX-License-Identifier: (Apache-2.0 OR GPL-2.0-only)`).
-- **Formatting is enforced.** Run `cmake --build . --target format_check` before every commit; `--target format` fixes.
+- **Formatting is enforced, but `format_check` does not work on this macOS host.** clang-format is not installed there, so the target fails with `OSQUERY_CLANG_FORMAT-NOTFOUND` — and worse, it reports a vacuous `No code changes found!` pass when the files under test are still untracked. Stage the files, then run the check in the container, which ships the toolchain's own clang-format (the version osquery expects):
+
+  ```bash
+  docker run --rm -v /Users/herman/Development/osquery:/src osquery-dev bash -c '
+    git config --global --add safe.directory "*"
+    cd /src && python3 tools/formatting/format-check.py \
+      --binary /usr/local/osquery-toolchain/usr/bin/clang-format master'
+  ```
+
+  Expected: `Code passes formatting tests!`. Note the flag is `--binary`, not `--clang-format`, and the base branch is positional. Verified in Task 1.
 - **Column semantics that must appear verbatim in the spec `.table` descriptions:** `activated`, `enabled` and `owned` are TPM 1.2 vocabulary mapped approximately onto TPM 2.0 capabilities on Linux.
 
 ---
@@ -73,6 +82,8 @@ cmake -DOSQUERY_BUILD_TESTS=ON -DOSQUERY_TOOLCHAIN_SYSROOT=/usr/local/osquery-to
 cmake --build . -j $(nproc) --target <test target>
 ctest -R <test target> -V
 ```
+
+**Do not run host git commands while a container build is active.** The host and the container share one working tree and one `.git`, and git writes an *absolute* gitdir pointer into a submodule's `.git` file during a clone, normalising it to a relative path only once that clone completes. A host command that walks submodules mid-clone fails with `fatal: not a git repository: /src/.git/modules/...`. Nothing is corrupted and no cleanup is needed; wait for the container to go idle and re-run. Observed while executing Task 1. The formatting check is unaffected because it now runs inside the container, but `git status`, `git add` and `git commit` on the host are all worth deferring until a container build finishes.
 
 The **first** configure and build downloads and compiles all third-party dependencies and takes roughly one to two hours. Every build after that is incremental. Add `build-linux/` to your local `.git/info/exclude` so it never shows up in `git status`.
 
@@ -297,7 +308,11 @@ TEST_F(TpmEkTests, sha256_is_stable_for_the_same_key) {
   auto key = generateRsaKey();
   ASSERT_NE(key.get(), nullptr);
 
-  EXPECT_EQ(spkiSha256Hex(key.get()), spkiSha256Hex(key.get()));
+  auto first = spkiSha256Hex(key.get());
+  auto second = spkiSha256Hex(key.get());
+  ASSERT_TRUE(first.has_value());
+  ASSERT_TRUE(second.has_value());
+  EXPECT_EQ(*first, *second);
 }
 
 TEST_F(TpmEkTests, sha256_differs_between_keys) {
@@ -306,7 +321,11 @@ TEST_F(TpmEkTests, sha256_differs_between_keys) {
   ASSERT_NE(first.get(), nullptr);
   ASSERT_NE(second.get(), nullptr);
 
-  EXPECT_NE(spkiSha256Hex(first.get()), spkiSha256Hex(second.get()));
+  auto first_digest = spkiSha256Hex(first.get());
+  auto second_digest = spkiSha256Hex(second.get());
+  ASSERT_TRUE(first_digest.has_value());
+  ASSERT_TRUE(second_digest.has_value());
+  EXPECT_NE(*first_digest, *second_digest);
 }
 
 TEST_F(TpmEkTests, row_carries_every_rsa_field) {
@@ -543,8 +562,10 @@ Expected: PASS, with all nine `TpmEkTests` cases green.
 - [ ] **Step 7: Check formatting and commit**
 
 ```bash
-cd /Users/herman/Development/osquery/build
-cmake --build . --target format_check
+docker run --rm -v /Users/herman/Development/osquery:/src osquery-dev bash -c '
+  git config --global --add safe.directory "*"
+  cd /src && python3 tools/formatting/format-check.py \
+    --binary /usr/local/osquery-toolchain/usr/bin/clang-format master'
 cd /Users/herman/Development/osquery
 git add osquery/tables/system/tpm_ek.hpp osquery/tables/system/tpm_ek.cpp \
         osquery/tables/system/tests/tpm_ek_tests.cpp \
@@ -1174,7 +1195,8 @@ Expected: PASS, with all fifteen `Tpm2MarshalTests` cases green.
 - [ ] **Step 8: Check formatting and commit**
 
 ```bash
-cd /src/build-linux && cmake --build . --target format_check
+cd /src && python3 tools/formatting/format-check.py \
+  --binary /usr/local/osquery-toolchain/usr/bin/clang-format master
 cd /src
 git add osquery/utils/linux/tpm2/ osquery/utils/tests/linux/ \
         osquery/utils/linux/CMakeLists.txt osquery/utils/CMakeLists.txt
@@ -1625,7 +1647,8 @@ Expected: PASS, with all nine `Tpm2DeviceTests` cases green alongside the Task 2
 - [ ] **Step 7: Check formatting and commit**
 
 ```bash
-cd /src/build-linux && cmake --build . --target format_check
+cd /src && python3 tools/formatting/format-check.py \
+  --binary /usr/local/osquery-toolchain/usr/bin/clang-format master
 cd /src
 git add osquery/utils/linux/tpm2/device.h osquery/utils/linux/tpm2/device.cpp \
         osquery/utils/tests/linux/tpm2_device_tests.cpp \
@@ -2332,7 +2355,8 @@ ctest -R osquery_utils_utilstests-test -V
 - [ ] **Step 8: Check formatting and commit**
 
 ```bash
-cd /src/build-linux && cmake --build . --target format_check
+cd /src && python3 tools/formatting/format-check.py \
+  --binary /usr/local/osquery-toolchain/usr/bin/clang-format master
 cd /src
 git add osquery/utils/linux/tpm2/ osquery/utils/tests/linux/tpm2_public_area_tests.cpp \
         osquery/utils/linux/CMakeLists.txt osquery/utils/CMakeLists.txt
@@ -2828,7 +2852,8 @@ Expected: PASS, with all ten `Tpm2CommandsTests` cases green alongside the earli
 - [ ] **Step 7: Check formatting and commit**
 
 ```bash
-cd /src/build-linux && cmake --build . --target format_check
+cd /src && python3 tools/formatting/format-check.py \
+  --binary /usr/local/osquery-toolchain/usr/bin/clang-format master
 cd /src
 git add osquery/utils/linux/tpm2/ osquery/utils/tests/linux/tpm2_commands_tests.cpp \
         osquery/utils/linux/CMakeLists.txt osquery/utils/CMakeLists.txt
@@ -3505,7 +3530,8 @@ Expected: PASS, with all sixteen `Tpm2NvTests` cases green and every earlier tas
 - [ ] **Step 9: Check formatting and commit**
 
 ```bash
-cd /src/build-linux && cmake --build . --target format_check
+cd /src && python3 tools/formatting/format-check.py \
+  --binary /usr/local/osquery-toolchain/usr/bin/clang-format master
 cd /src
 git add osquery/utils/linux/tpm2/ osquery/utils/tests/linux/tpm2_nv_tests.cpp \
         osquery/utils/linux/CMakeLists.txt osquery/utils/CMakeLists.txt
@@ -3980,7 +4006,8 @@ Expected: PASS. On a TPM-less container `tpm_info` returns no rows and `validate
 - [ ] **Step 9: Check formatting and commit**
 
 ```bash
-cd /src/build-linux && cmake --build . --target format_check
+cd /src && python3 tools/formatting/format-check.py \
+  --binary /usr/local/osquery-toolchain/usr/bin/clang-format master
 cd /src
 git add specs/linwin/tpm_info.table specs/CMakeLists.txt \
         osquery/tables/system/linux/tpm_info.cpp \
@@ -4280,7 +4307,8 @@ Expected: both queries succeed and return zero rows in the container, with no `E
 - [ ] **Step 7: Check formatting and commit**
 
 ```bash
-cd /src/build-linux && cmake --build . --target format_check
+cd /src && python3 tools/formatting/format-check.py \
+  --binary /usr/local/osquery-toolchain/usr/bin/clang-format master
 cd /src
 git add specs/linux/tpm_endorsement_keys.table specs/CMakeLists.txt \
         osquery/tables/system/linux/tpm_endorsement_keys.cpp \
@@ -4643,7 +4671,10 @@ Then, on the host:
 
 ```bash
 cd /Users/herman/Development/osquery
-cmake --build build --target format_check
+docker run --rm -v /Users/herman/Development/osquery:/src osquery-dev bash -c '
+  git config --global --add safe.directory "*"
+  cd /src && python3 tools/formatting/format-check.py \
+    --binary /usr/local/osquery-toolchain/usr/bin/clang-format master'
 git add specs/linwin/tpm_endorsement_keys.table specs/CMakeLists.txt \
         osquery/tables/system/windows/tpm_endorsement_keys.cpp \
         osquery/tables/system/CMakeLists.txt
