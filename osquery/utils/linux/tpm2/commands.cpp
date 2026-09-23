@@ -7,6 +7,7 @@
  * SPDX-License-Identifier: (Apache-2.0 OR GPL-2.0-only)
  */
 
+#include <algorithm>
 #include <iomanip>
 #include <sstream>
 
@@ -149,6 +150,166 @@ Expected<PublicArea, Tpm2Error> readPublic(const Tpm2Device& device,
   }
 
   return parseReadPublic(response.get().payload);
+}
+
+std::vector<std::uint8_t> buildNvReadPublic(std::uint32_t nv_index) {
+  auto writer = beginCommand(kStNoSessions, kCcNvReadPublic);
+  writer.writeU32(nv_index);
+  patchCommandSize(writer);
+
+  return writer.buffer();
+}
+
+Expected<NvPublic, Tpm2Error> parseNvReadPublic(
+    const std::vector<std::uint8_t>& payload) {
+  ByteReader reader(payload);
+
+  std::vector<std::uint8_t> nv_public_bytes;
+  if (!reader.readSizedBuffer(nv_public_bytes)) {
+    return createError(Tpm2Error::MalformedResponse)
+           << "Failed to read nvPublic from the NV_ReadPublic response";
+  }
+
+  ByteReader inner(nv_public_bytes);
+
+  NvPublic nv_public;
+  std::uint16_t name_alg{0};
+  std::vector<std::uint8_t> auth_policy;
+
+  if (!inner.readU32(nv_public.index) || !inner.readU16(name_alg) ||
+      !inner.readU32(nv_public.attributes) ||
+      !inner.readSizedBuffer(auth_policy) ||
+      !inner.readU16(nv_public.data_size)) {
+    return createError(Tpm2Error::MalformedResponse)
+           << "Failed to read the TPMS_NV_PUBLIC fields";
+  }
+
+  return nv_public;
+}
+
+std::vector<std::uint8_t> buildNvRead(std::uint32_t auth_handle,
+                                      std::uint32_t nv_index,
+                                      std::uint16_t size,
+                                      std::uint16_t offset) {
+  // NV_Read is the one command here that requires an authorization, so it is
+  // tagged with sessions and carries an auth area.
+  auto writer = beginCommand(kStSessions, kCcNvRead);
+
+  writer.writeU32(auth_handle);
+  writer.writeU32(nv_index);
+
+  // A password session with an empty password: no nonce, no attributes, no
+  // HMAC. Nine bytes, fixed. This is why no session machinery is needed.
+  writer.writeU32(9);
+  writer.writeU32(kRsPw);
+  writer.writeU16(0); // empty nonce
+  writer.writeU8(0); // no session attributes
+  writer.writeU16(0); // empty HMAC
+
+  writer.writeU16(size);
+  writer.writeU16(offset);
+
+  patchCommandSize(writer);
+
+  return writer.buffer();
+}
+
+Expected<std::vector<std::uint8_t>, Tpm2Error> parseNvRead(
+    const std::vector<std::uint8_t>& payload) {
+  ByteReader reader(payload);
+
+  // Because the command was tagged with sessions, the response parameters are
+  // prefixed with their own size. Skipping this would shift every field.
+  std::uint32_t parameter_size{0};
+  if (!reader.readU32(parameter_size)) {
+    return createError(Tpm2Error::MalformedResponse)
+           << "Failed to read parameterSize from the NV_Read response";
+  }
+
+  if (parameter_size > reader.remaining()) {
+    return createError(Tpm2Error::MalformedResponse)
+           << "NV_Read parameterSize " << parameter_size << " exceeds the "
+           << reader.remaining() << " bytes available";
+  }
+
+  std::vector<std::uint8_t> data;
+  if (!reader.readSizedBuffer(data)) {
+    return createError(Tpm2Error::MalformedResponse)
+           << "Failed to read the NV_Read data buffer";
+  }
+
+  return data;
+}
+
+Expected<std::vector<std::uint8_t>, Tpm2Error> nvReadAll(
+    const Tpm2Device& device,
+    std::uint32_t nv_index,
+    std::uint32_t chunk_size) {
+  auto public_response = device.transmit(buildNvReadPublic(nv_index));
+  if (public_response.isError()) {
+    return public_response.takeError();
+  }
+
+  auto nv_public = parseNvReadPublic(public_response.get().payload);
+  if (nv_public.isError()) {
+    return nv_public.takeError();
+  }
+
+  const auto total = nv_public.get().data_size;
+  if (total == 0) {
+    return createError(Tpm2Error::NotFound)
+           << "NV index " << toHex(nv_index) << " holds no data";
+  }
+
+  if (chunk_size == 0) {
+    chunk_size = kDefaultNvBufferMax;
+  }
+
+  // Try index authorization first: the TCG EK Credential Profile sets
+  // TPMA_NV_AUTHREAD with an empty authValue, so this succeeds unmodified on a
+  // factory-provisioned TPM. Owner authorization is the fallback.
+  for (const auto auth_handle : {nv_index, kRhOwner}) {
+    std::vector<std::uint8_t> data;
+    bool failed{false};
+
+    while (data.size() < total) {
+      const auto want = std::min<std::uint32_t>(
+          chunk_size, static_cast<std::uint32_t>(total - data.size()));
+
+      auto response =
+          device.transmit(buildNvRead(auth_handle,
+                                      nv_index,
+                                      static_cast<std::uint16_t>(want),
+                                      static_cast<std::uint16_t>(data.size())));
+      if (response.isError()) {
+        failed = true;
+        break;
+      }
+
+      auto chunk = parseNvRead(response.get().payload);
+      if (chunk.isError()) {
+        failed = true;
+        break;
+      }
+
+      auto bytes = chunk.take();
+      if (bytes.empty()) {
+        // No progress; stop rather than loop forever.
+        failed = true;
+        break;
+      }
+
+      data.insert(data.end(), bytes.begin(), bytes.end());
+    }
+
+    if (!failed && data.size() == total) {
+      return data;
+    }
+  }
+
+  return createError(Tpm2Error::NotFound)
+         << "Could not read NV index " << toHex(nv_index)
+         << " with index or owner authorization";
 }
 
 } // namespace osquery::tpm2

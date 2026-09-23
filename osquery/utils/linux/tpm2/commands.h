@@ -49,4 +49,45 @@ Expected<TpmProperties, Tpm2Error> getCapabilityProperties(
 Expected<PublicArea, Tpm2Error> readPublic(const Tpm2Device& device,
                                            std::uint32_t handle);
 
+/// The fields of a TPMS_NV_PUBLIC this client needs.
+struct NvPublic final {
+  std::uint32_t index{0};
+  std::uint32_t attributes{0};
+  std::uint16_t data_size{0};
+};
+
+/// Assemble a TPM2_NV_ReadPublic command. Needs no authorization. Pure.
+std::vector<std::uint8_t> buildNvReadPublic(std::uint32_t nv_index);
+
+/// Decode a TPM2_NV_ReadPublic response payload. Pure.
+Expected<NvPublic, Tpm2Error> parseNvReadPublic(
+    const std::vector<std::uint8_t>& payload);
+
+/**
+ * @brief Assemble a TPM2_NV_Read command.
+ *
+ * This is the one command here that carries an authorization session: a
+ * password session on TPM_RS_PW with an empty password. auth_handle is either
+ * the NV index itself, which works when TPMA_NV_AUTHREAD is set with an empty
+ * authValue, or TPM_RH_OWNER. Pure.
+ */
+std::vector<std::uint8_t> buildNvRead(std::uint32_t auth_handle,
+                                      std::uint32_t nv_index,
+                                      std::uint16_t size,
+                                      std::uint16_t offset);
+
+/// Decode a TPM2_NV_Read response payload, which is prefixed with
+/// parameterSize because the command used a session. Pure.
+Expected<std::vector<std::uint8_t>, Tpm2Error> parseNvRead(
+    const std::vector<std::uint8_t>& payload);
+
+/**
+ * @brief Read an entire NV index, chunked.
+ *
+ * Tries index authorization first, then owner authorization. Both failing means
+ * the caller simply has no certificate to work with, which is not an error.
+ */
+Expected<std::vector<std::uint8_t>, Tpm2Error> nvReadAll(
+    const Tpm2Device& device, std::uint32_t nv_index, std::uint32_t chunk_size);
+
 } // namespace osquery::tpm2

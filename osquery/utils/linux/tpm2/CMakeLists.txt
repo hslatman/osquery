@@ -16,6 +16,7 @@ function(generateOsqueryUtilsLinuxTpm2)
     device.h
     public_area.h
     commands.h
+    ek_certificate.h
   )
 
   # Deliberately a separate target from osquery_utils_linux, which PUBLIC-links
@@ -29,6 +30,7 @@ function(generateOsqueryUtilsLinuxTpm2)
     device.cpp
     public_area.cpp
     commands.cpp
+    ek_certificate.cpp
   )
 
   target_link_libraries(osquery_utils_linux_tpm2 PUBLIC
