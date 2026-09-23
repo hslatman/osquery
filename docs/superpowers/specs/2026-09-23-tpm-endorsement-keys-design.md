@@ -23,13 +23,18 @@ PUBLIC. The vendored version is 3.6.3 with `OPENSSL_API_COMPAT=10101`, so both t
 
 ## Goal
 
-Expose TPM Endorsement Key material — public key and vendor certificate — on Linux and
-Windows, in a form an Attestation CA can consume during device enrollment, and bring
-`tpm_info` to Linux with its existing columns populated.
+Expose the TPM Endorsement Key public key on Linux and Windows, in a form an Attestation CA
+can consume during device enrollment, and bring `tpm_info` to Linux with its existing columns
+populated.
+
+EK certificates are deliberately not exposed. On Linux the NV certificate is still *read*,
+because it is the more reliable source of the public key (see Decisions), but only its
+SubjectPublicKeyInfo is kept — the certificate itself is discarded and never reaches a column.
 
 ## Non-goals
 
 - TPM 1.2 support. `TPM_ReadPubek` only works on unowned devices and is effectively dead.
+- Exposing EK certificates in any column.
 - Attestation Identity Keys, quotes, PCR values, or the measured-boot event log.
 - Deriving the EK via `TPM2_CreatePrimary`. See "Decisions" below.
 - Vendoring `tpm2-tss`.
@@ -39,10 +44,11 @@ Windows, in a form an Attestation CA can consume during device enrollment, and b
 
 | Decision | Choice | Rationale |
 |---|---|---|
-| Consumer | Attestation enrollment | Requires real key material (PEM SPKI), not just a fingerprint, and pulls the EK certificate into scope so an ACA can chain to a vendor root. |
+| Consumer | Attestation enrollment | Requires real key material (PEM SPKI), not just a fingerprint. The consumer chains to a vendor root out of band, so the certificate itself need not be exposed. |
 | Destination | Upstream PR | No new third-party dependencies; privacy addressed explicitly; work split into independently reviewable PRs. |
 | TPM2 access | Hand-rolled marshalling | Follows from the upstream decision. `tpm2-tss` would need a new `libraries/cmake/source` formula, an autotools-to-CMake rewrite, a third-party archive, and x86_64 + aarch64 builds, to use only its `mu`/`sys`/`tcti-device` subset. |
-| EK retrieval | `TPM2_ReadPublic` on persistent handles, plus the NV certificate | Both are cheap. `TPM2_CreatePrimary` always produces a key but needs an auth session and a `FlushContext`, and RSA derivation from the endorsement seed takes seconds on discrete TPMs — unacceptable inside osquery's query thread. |
+| EK retrieval | `TPM2_ReadPublic` on persistent handles, falling back to the NV certificate's public key | Both are cheap. `TPM2_CreatePrimary` always produces a key but needs an auth session and a `FlushContext`, and RSA derivation from the endorsement seed takes seconds on discrete TPMs — unacceptable inside osquery's query thread. |
+| EK certificates | Read on Linux, never exposed | The persistent EK handles are a *provisioning convention*, not something a TPM ships with: `tpm2_createek -c 0x81010001` has to have been run, and a stock Ubuntu or RHEL host has no persisted EK (systemd-cryptenroll uses an SRK at `0x81000001`, not the EK). Vendor EK certificates, by contrast, *are* factory-provisioned in NV on most discrete TPMs, Intel PTT, and AMD fTPM. Dropping the NV read entirely would make the table return zero rows on most stock Linux installs. Reading it and keeping only the SPKI preserves coverage at no schema cost. |
 | Linux `tpm_info` scope | Full column mapping | `select * from tpm_info` returning all-NULL on Linux is a bug report waiting to happen. |
 | Schema shape | New `tpm_endorsement_keys` table, one row per EK | A TPM 2.0 device normally has both an RSA-2048 and an ECC-P256 EK, each with its own handle, NV index, and Windows property. `tpm_info` is single-row, so columns there would mean ~6 mostly-NULL fields that do not extend to future templates. |
 | Privacy | Document and expose; gate only if asked | The EK public key is a permanent, globally unique hardware identifier — precisely what TCG designed AIK indirection to avoid exposing. Precedent for unconditional exposure exists (`shadow` exposes password hashes). Putting it in a separate table means a fleet opts in by querying it, rather than acquiring a unique hardware ID in a table everyone already runs `select *` against. The rationale goes in the PR description so the discussion happens on our terms; adding a flag later is a small additive change. |
@@ -61,11 +67,11 @@ One row per Endorsement Key. Zero rows on a host with no TPM.
 | `handle` | TEXT | e.g. `0x81010001`; NULL on Windows, which does not expose it |
 | `public_key` | TEXT | PEM SubjectPublicKeyInfo |
 | `public_key_sha256` | TEXT | Hex SHA-256 of the DER SPKI |
-| `certificate` | TEXT | PEM; NULL when unprovisioned |
-| `certificate_source` | TEXT | `nv_index`, `pcp_nv`, `pcp`, or NULL |
+| `source` | TEXT | `persistent_handle`, `nv_certificate`, or `pcp` |
 
-`certificate_source` exists because an ACA cares whether the chain came from the TPM's own
-NV storage or from a platform-supplied cache.
+`source` records where the key actually came from. It exposes no certificate content, but the
+two Linux sources have different trust properties — one is the TPM answering for itself, the
+other is a factory-provisioned credential — and an ACA may reasonably care which it got.
 
 ### Changed: `tpm_info` moves to `linwin`
 
@@ -98,8 +104,8 @@ is the closest honest analogue of the 1.2 active/deactivated distinction.
 
 ## Architecture
 
-Four units. The security-critical parsing is isolated into the smallest one, and the
-dependency arrow never reverses: tables depend on utils, utils never know about `Row`.
+The security-critical parsing is isolated into the smallest units, and the dependency arrow
+never reverses: tables depend on utils, utils never know about `Row`.
 
 ### `osquery/utils/linux/tpm2/` — files added to the existing `osquery_utils_linux` target
 
@@ -113,6 +119,7 @@ It gains a `thirdparty_openssl` link.
 | `device.h/.cpp` | RAII fd. `open()` tries `/dev/tpmrm0`, then `/dev/tpm0`. `transmit(cmd) -> response` write-alls, reads, validates the 10-byte response header, caps size at 4096, and rejects a `responseSize` that disagrees with the bytes actually read. | marshal |
 | `commands.h/.cpp` | `readPublic`, `nvReadPublic`, `nvRead` (chunked), `getCapabilityTpmProperties`. Each returns `Expected<T, TPM2Error>`. | device, marshal |
 | `public_area.h/.cpp` | `TPMT_PUBLIC` to `EVP_PKEY`, for `TPM_ALG_RSA` and `TPM_ALG_ECC` P-256 only. Any other algorithm is *unsupported*, not an error. | marshal, OpenSSL |
+| `ek_certificate.h/.cpp` | DER EK certificate to `EVP_PKEY`, taking the SPKI and discarding everything else. Linux-only, so it lives here rather than in the shared formatter. | OpenSSL |
 
 ### Session handling
 
@@ -135,15 +142,16 @@ stays small enough to review.
 Auth handle for `NV_Read`: try the NV index itself first, which works when `TPMA_NV_AUTHREAD`
 is set with an empty authValue — the TCG EK Credential Profile default. On
 `TPM_RC_NV_AUTHORIZATION` or `TPM_RC_AUTH_UNAVAILABLE`, retry with `TPM_RH_OWNER
-(0x40000001)` and an empty password. If owner auth is set on the host, both fail and the
-certificate is NULL, which is a legitimate outcome rather than an error.
+(0x40000001)` and an empty password. If owner auth is set on the host, both fail and that
+algorithm yields no row — a legitimate outcome rather than an error. Note this path is only
+reached when `ReadPublic` already missed, so on a provisioned host it never runs.
 
 ### Shared across platforms: `osquery/tables/system/tpm_ek.{hpp,cpp}`
 
 Added to the common `source_files` list in `osquery/tables/system/CMakeLists.txt`, not
-platform-gated. Holds `evpPkeyToPem()`, `spkiSha256Hex()`, DER-certificate to PEM-plus-key,
-and the `tpm_endorsement_keys` row assembly. Both platforms emit byte-identical output
-shapes because both go through this formatter.
+platform-gated. Holds `evpPkeyToPem()`, `spkiSha256Hex()`, and the `tpm_endorsement_keys` row
+assembly. Both platforms emit byte-identical output shapes because both go through this
+formatter.
 
 ### Platform tables — orchestration only
 
@@ -164,17 +172,18 @@ Two candidate descriptors drive one loop:
 
 1. Open the device. Absent or `EACCES` gives an empty result.
 2. `GetCapability(TPM_PT_NV_BUFFER_MAX)` once, to size NV chunking.
-3. Per candidate: `ReadPublic(handle)` to `TPMT_PUBLIC` to `EVP_PKEY`. Then
-   `NV_ReadPublic(index)` for `dataSize`, and chunked `NV_Read` to DER to PEM plus the
-   certificate's own `EVP_PKEY`.
-4. If `ReadPublic` missed but the certificate is present, take the public key from the
-   certificate's SPKI. This covers hosts where the EK was never persisted but the vendor
-   certificate was provisioned.
-5. **Cross-check.** When both sources yield a key, compare with `EVP_PKEY_eq`. On mismatch,
-   prefer the `ReadPublic` key — the TPM is authoritative over NV contents — and log a
-   warning. Emitting a row whose `certificate` does not match its `public_key` would be a
-   real security bug in any consumer, and must not be reachable from this table.
-6. Neither source yields anything: no row for that algorithm.
+3. Per candidate, try the cheap authoritative source first: `ReadPublic(handle)` to
+   `TPMT_PUBLIC` to `EVP_PKEY`, giving `source = persistent_handle` and a populated `handle`.
+4. Only if `ReadPublic` fails — typically `TPM_RC_HANDLE`, meaning the EK was never
+   persisted — fall back to the certificate: `NV_ReadPublic(index)` for `dataSize`, chunked
+   `NV_Read` to DER, then SPKI to `EVP_PKEY`. The DER is discarded immediately. This gives
+   `source = nv_certificate` and a NULL `handle`.
+5. Neither source yields anything: no row for that algorithm.
+
+Because the fallback is only attempted when the primary source missed, the two are never both
+live for one candidate, and there is nothing to cross-check. The earlier design needed such a
+check to guarantee a row's `certificate` matched its `public_key`; with no certificate column
+that failure mode no longer exists.
 
 ### Linux `tpm_info`
 
@@ -197,12 +206,10 @@ size-then-buffer pattern per property:
 |---|---|
 | `NCRYPT_PCP_EKPUB_PROPERTY` | `BCRYPT_RSAKEY_BLOB` |
 | `NCRYPT_PCP_ECC_EKPUB_PROPERTY` | `BCRYPT_ECCKEY_BLOB` |
-| `NCRYPT_PCP_EKNVCERT_PROPERTY` | DER, `certificate_source = pcp_nv` |
-| `NCRYPT_PCP_EKCERT_PROPERTY` | DER, `certificate_source = pcp` |
 
-Prefer `EKNVCERT` over `EKCERT`: the former is the vendor certificate actually stored in the
-TPM, which is what an ACA chains, while the latter may be platform-supplied. `handle` is
-NULL. The step-5 cross-check applies identically.
+PCP hands over the public key directly, so Windows needs no fallback and never touches NV.
+`NCRYPT_PCP_EKCERT_PROPERTY` and `NCRYPT_PCP_EKNVCERT_PROPERTY` are not read. `source` is
+always `pcp` and `handle` is always NULL.
 
 Requires `ncrypt.lib` in the Windows link libraries in `osquery/tables/system/CMakeLists.txt`.
 PCP requires Windows 8 or Server 2012 and later.
@@ -225,7 +232,8 @@ Remaining cases:
   A `responseSize` reported by the device is never trusted as a length.
 - A non-`TPM_RC_SUCCESS` response code becomes a `TPM2Error` carrying the hex code.
 - An unsupported algorithm skips its row rather than failing the query.
-- Partial success emits what it has. A key with no certificate is a valid, useful row.
+- Per-algorithm independence: RSA failing does not suppress the ECC row, or vice versa. A
+  single-EK device simply yields one row.
 
 ## Testing
 
@@ -234,7 +242,8 @@ Unit tests carry the real coverage, because CI runners have no TPM.
 - `osquery/utils/tests/linux/tpm2_*.cpp` — `marshal` truncation and overflow; synthetic
   `TPMT_PUBLIC` blobs for RSA and ECC built by in-test helpers; malformed public areas
   (bad `unique` size, algorithm mismatch, size fields pointing past the buffer); response
-  header validation. Modelled on
+  header validation; `ek_certificate` against a self-signed DER fixture plus truncated and
+  non-certificate NV payloads. Modelled on
   `osquery/tables/system/tests/linux/secureboot_certificates_tests.cpp`, which
   forward-declares its internal parser and builds blobs in-test.
   Registering these requires a new `if(DEFINED PLATFORM_LINUX)` block in
@@ -277,5 +286,5 @@ separate documentation work is needed.
 | A maintainer asks for flag-gating on privacy grounds | The privacy rationale leads the PR 1 description. A flag is a small additive change if demanded, and the separate-table shape already means querying is the opt-in. |
 | Hand-rolled marshalling is the main review objection | No sessions beyond the fixed password auth area, all reads bounds-checked in a single file, heavy unit tests with truncation and overflow corpora. |
 | The dual-EK assumption is wrong on some hardware | Confirm across the manual verification matrix. The per-row schema degrades correctly either way: a single-EK device simply yields one row. |
-| `NV_Read` fails where owner auth is set | Expected and handled: index auth, then owner auth, then NULL certificate. `public_key` still comes from `ReadPublic`, so the row stays useful. |
-| A TPM with neither a persisted EK nor a provisioned certificate yields no rows | Accepted, per the decision to exclude `TPM2_CreatePrimary`. If this turns out to be common in the fleet, adding a flag-gated derivation path is a contained follow-up. |
+| `NV_Read` fails where owner auth is set | Handled: index auth, then owner auth, then give up. Where `ReadPublic` already succeeded this costs nothing, since NV is only touched as a fallback. Where it did not, the algorithm yields no row. |
+| A TPM with neither a persisted EK nor a provisioned certificate yields no rows | The main residual gap, and accepted per the decision to exclude `TPM2_CreatePrimary`. Most affected: VMs and `swtpm`. If it proves common on real fleet hardware, a flag-gated derivation path is a contained follow-up. |
