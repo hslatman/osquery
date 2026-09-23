@@ -6,6 +6,8 @@
 # SPDX-License-Identifier: (Apache-2.0 OR GPL-2.0-only)
 
 function(osqueryUtilsLinuxMain)
+  add_subdirectory("tpm2")
+
   generateOsqueryUtilsLinux()
 endfunction()
 
