@@ -4,7 +4,7 @@
 
 **Goal:** Expose TPM Endorsement Key public keys in a new `tpm_endorsement_keys` table on Linux and Windows, and bring the existing Windows-only `tpm_info` table to Linux.
 
-**Architecture:** A new hand-rolled TPM 2.0 client (device transport, bounds-checked marshalling, four commands, public-area decoding) is added to the existing `osquery_utils_linux` target. Two thin table implementations consume it on Linux. Windows reaches the same data through the NCrypt Platform Crypto Provider and shares one cross-platform row formatter, so both platforms emit byte-identical output.
+**Architecture:** A new hand-rolled TPM 2.0 client (device transport, bounds-checked marshalling, four commands, public-area decoding) lives in its own `osquery_utils_linux_tpm2` target. Two thin table implementations consume it on Linux. Windows reaches the same data through the NCrypt Platform Crypto Provider and shares one cross-platform row formatter, so both platforms emit byte-identical output.
 
 **Tech Stack:** C++17, CMake, OpenSSL 3.6.3 (vendored), GoogleTest, Linux `/dev/tpmrm0` character device, Windows NCrypt/CNG.
 
@@ -18,6 +18,8 @@
 - **Absent or inaccessible hardware is never an error.** `VLOG(1)` and an empty result. Never `LOG(ERROR)`. osquery runs on a great many TPM-less hosts.
 - **A device-reported length is never trusted as a length.** All response parsing is bounds-checked inside `marshal`.
 - **No `TPM2_CreatePrimary`.** No auth sessions beyond the fixed password auth area required by `TPM2_NV_Read`.
+- **Headers are reached through a generated include namespace, not the source tree.** osquery symlinks each declared header into `${CMAKE_BINARY_DIR}/ns_<target>/<namespace>/` via `generateIncludeNamespace` (`cmake/utilities.cmake:9`); a header not declared there is not on the include path at all, and the include fails with `file not found` even though the file exists on disk. **Every new tpm2 header in Tasks 3-6 must be added to `public_header_files` in `osquery/utils/linux/tpm2/CMakeLists.txt`.** Verified in Task 2.
+- **The TPM client is its own CMake target, `osquery_utils_linux_tpm2`.** It must *not* be folded into `osquery_utils_linux`, which PUBLIC-links `osquery_filesystem` and so transitively drags in `osquery_core` and the extensions interface. Linking that into the deliberately minimal `osquery_utils_utilstests-test` fails on osquery's own symbols — `ExtensionRunnerInterface::init`, `systemLog` — with nothing wrong in the TPM code. `osquery_utils_linux` has no unit tests of its own, which is why this has never surfaced. The TPM target links only `osquery_cxx_settings`, `osquery_utils_expected` and `thirdparty_openssl`. Verified in Task 2.
 - **CMake requires a listed source file to exist at configure time.** Adding a `.cpp` to a `CMakeLists.txt` before writing it does not produce a link error — it produces `CMake Error: Cannot find source file`, and the generate step fails before anything compiles. So each task's red state creates the `.cpp` as a **stub** first: the license header, the necessary `#include`, and an empty namespace with a comment. The build then proceeds to a genuine undefined-symbol link failure, which is the red state that actually proves the test is exercising the code. Verified in Task 1 against this tree.
 - **Every file starts with the osquery license header** (copy verbatim from any existing source file: `Copyright (c) 2014-present, The osquery authors`, `SPDX-License-Identifier: (Apache-2.0 OR GPL-2.0-only)`).
 - **Formatting is enforced, but `format_check` does not work on this macOS host.** clang-format is not installed there, so the target fails with `OSQUERY_CLANG_FORMAT-NOTFOUND` — and worse, it reports a vacuous `No code changes found!` pass when the files under test are still untracked. Stage the files, then run the check in the container, which ships the toolchain's own clang-format (the version osquery expects):
@@ -101,7 +103,9 @@ The spec's PR sequencing puts Windows first, reasoning that it is smallest and v
 
 ## File Structure
 
-**New — TPM 2.0 client, added to the existing `osquery_utils_linux` target:**
+**New — TPM 2.0 client, in its own `osquery_utils_linux_tpm2` target.** `tpm2/` gets its own
+`CMakeLists.txt`, unlike the sibling `dpkg/` and `block_device/` folders which sit inside
+`osquery_utils_linux`. That difference is load-bearing: see the target constraint above.
 
 | File | Responsibility |
 |---|---|
@@ -136,7 +140,8 @@ The spec's PR sequencing puts Windows first, reasoning that it is smallest and v
 
 | File | Change |
 |---|---|
-| `osquery/utils/linux/CMakeLists.txt` | Add the `tpm2/` sources to `osquery_utils_linux`; link `thirdparty_openssl`. |
+| `osquery/utils/linux/tpm2/CMakeLists.txt` | **New.** Declares the `osquery_utils_linux_tpm2` target, its headers, and its include namespace. |
+| `osquery/utils/linux/CMakeLists.txt` | Add `add_subdirectory("tpm2")` to `osqueryUtilsLinuxMain`. Nothing else changes. |
 | `osquery/utils/CMakeLists.txt` | Add a `PLATFORM_LINUX` block to `generateOsqueryUtilsUtilstestsTest` (currently only Windows and Darwin); link `osquery_utils_linux` and `thirdparty_openssl`. |
 | `osquery/tables/system/CMakeLists.txt` | Add `tpm_ek.cpp` to the common `source_files`; add `tpm_ek.hpp` to `public_header_files`; add the three new table sources to their platform blocks; add `ncrypt.lib` to the Windows link libraries. |
 | `osquery/tables/system/tests/CMakeLists.txt` | Add `tpm_ek_tests.cpp` to `osquery_tables_system_tests_systemtablestests-test`; add `linux/tpm_info_tests.cpp` to `osquery_tables_system_linux_tests-test`. |
@@ -964,34 +969,61 @@ TEST_F(Tpm2MarshalTests, patch_ignores_an_out_of_range_offset) {
 
 - [ ] **Step 4: Register the sources with CMake**
 
-In `osquery/utils/linux/CMakeLists.txt`, add the new sources to `osquery_utils_linux` and link OpenSSL. The `public_header_files` list gains nothing — the `tpm2/` headers are internal to the target and reached by relative include path:
+Create `osquery/utils/linux/tpm2/CMakeLists.txt`:
 
 ```cmake
-  add_osquery_library(osquery_utils_linux EXCLUDE_FROM_ALL
+# Copyright (c) 2014-present, The osquery authors
+#
+# This source code is licensed as defined by the LICENSE file found in the
+# root directory of this source tree.
+#
+# SPDX-License-Identifier: (Apache-2.0 OR GPL-2.0-only)
+
+function(osqueryUtilsLinuxTpm2Main)
+  generateOsqueryUtilsLinuxTpm2()
+endfunction()
+
+function(generateOsqueryUtilsLinuxTpm2)
+  set(public_header_files
+    constants.h
+    marshal.h
+  )
+
+  # Deliberately a separate target from osquery_utils_linux, which PUBLIC-links
+  # osquery_filesystem and so drags in osquery_core and the extensions
+  # interface. The TPM client needs none of that, and keeping it out is what
+  # lets a minimal test executable link it.
+  add_osquery_library(osquery_utils_linux_tpm2 EXCLUDE_FROM_ALL
     ${public_header_files}
 
-    dpkg/idpkgquery.cpp
-
-    dpkg/dpkgquery.h
-    dpkg/dpkgquery.cpp
-
-    block_device/block_device_enumeration.cpp
-
-    tpm2/constants.h
-    tpm2/marshal.h
-    tpm2/marshal.cpp
+    marshal.cpp
   )
 
-  target_link_libraries(osquery_utils_linux PUBLIC
+  target_link_libraries(osquery_utils_linux_tpm2 PUBLIC
     osquery_cxx_settings
     osquery_utils_expected
-    osquery_filesystem
-    thirdparty_libdpkg
     thirdparty_openssl
   )
+
+  generateIncludeNamespace(osquery_utils_linux_tpm2 "osquery/utils/linux/tpm2" "FILE_ONLY" ${public_header_files})
+endfunction()
+
+osqueryUtilsLinuxTpm2Main()
 ```
 
-In `osquery/utils/CMakeLists.txt`, inside `generateOsqueryUtilsUtilstestsTest`, add a Linux block next to the existing Windows and Darwin ones, and link the target that holds the code under test:
+In `osquery/utils/linux/CMakeLists.txt`, add the subdirectory to `osqueryUtilsLinuxMain` and
+leave the rest of that file alone:
+
+```cmake
+function(osqueryUtilsLinuxMain)
+  add_subdirectory("tpm2")
+
+  generateOsqueryUtilsLinux()
+endfunction()
+```
+
+In `osquery/utils/CMakeLists.txt`, inside `generateOsqueryUtilsUtilstestsTest`, add a Linux
+block next to the existing Windows and Darwin ones:
 
 ```cmake
   if(DEFINED PLATFORM_LINUX)
@@ -1003,20 +1035,12 @@ In `osquery/utils/CMakeLists.txt`, inside `generateOsqueryUtilsUtilstestsTest`, 
   if(DEFINED PLATFORM_WINDOWS)
 ```
 
-and extend the link libraries:
+and link the new target after the existing link block:
 
 ```cmake
-  target_link_libraries(osquery_utils_utilstests-test PRIVATE
-    osquery_cxx_settings
-    osquery_utils
-    osquery_utils_system_env
-    thirdparty_googletest
-  )
-
   if(DEFINED PLATFORM_LINUX)
     target_link_libraries(osquery_utils_utilstests-test PRIVATE
-      osquery_utils_linux
-      thirdparty_openssl
+      osquery_utils_linux_tpm2
     )
   endif()
 ```
@@ -1434,12 +1458,15 @@ TEST_F(Tpm2DeviceTests, open_degrades_without_a_tpm) {
 
 - [ ] **Step 3: Register the sources with CMake**
 
-Add to the `osquery_utils_linux` source list in `osquery/utils/linux/CMakeLists.txt`:
+Add to the `osquery_utils_linux_tpm2` source list in `osquery/utils/linux/tpm2/CMakeLists.txt`:
 
 ```cmake
-    tpm2/device.h
-    tpm2/device.cpp
+    device.h
+    device.cpp
 ```
+
+Also add `device.h` to `public_header_files` in that same file, or it will not be on the
+include path. See Global Constraints.
 
 Add to the Linux block in `generateOsqueryUtilsUtilstestsTest` in `osquery/utils/CMakeLists.txt`:
 
@@ -2030,12 +2057,15 @@ TEST_F(Tpm2PublicAreaTests, rejects_an_overlong_authpolicy_claim) {
 
 - [ ] **Step 4: Register the sources with CMake**
 
-Add to the `osquery_utils_linux` source list in `osquery/utils/linux/CMakeLists.txt`:
+Add to the `osquery_utils_linux_tpm2` source list in `osquery/utils/linux/tpm2/CMakeLists.txt`:
 
 ```cmake
-    tpm2/public_area.h
-    tpm2/public_area.cpp
+    public_area.h
+    public_area.cpp
 ```
+
+Also add `public_area.h` to `public_header_files` in that same file, or it will not be on the
+include path. See Global Constraints.
 
 Add to the Linux block in `osquery/utils/CMakeLists.txt`:
 
@@ -2664,12 +2694,15 @@ TEST_F(Tpm2CommandsTests, rejects_an_empty_read_public_response) {
 
 - [ ] **Step 3: Register the sources with CMake**
 
-Add to `osquery/utils/linux/CMakeLists.txt`:
+Add to the `osquery_utils_linux_tpm2` source list in `osquery/utils/linux/tpm2/CMakeLists.txt`:
 
 ```cmake
-    tpm2/commands.h
-    tpm2/commands.cpp
+    commands.h
+    commands.cpp
 ```
+
+Also add `commands.h` to `public_header_files` in that same file, or it will not be on the
+include path. See Global Constraints.
 
 Add to the Linux block in `osquery/utils/CMakeLists.txt`:
 
@@ -3278,12 +3311,15 @@ TEST_F(Tpm2NvTests, rejects_an_empty_certificate) {
 
 - [ ] **Step 4: Register the sources with CMake**
 
-Add to `osquery/utils/linux/CMakeLists.txt`:
+Add to the `osquery_utils_linux_tpm2` source list in `osquery/utils/linux/tpm2/CMakeLists.txt`:
 
 ```cmake
-    tpm2/ek_certificate.h
-    tpm2/ek_certificate.cpp
+    ek_certificate.h
+    ek_certificate.cpp
 ```
+
+Also add `ek_certificate.h` to `public_header_files` in that same file, or it will not be on the
+include path. See Global Constraints.
 
 Add to the Linux block in `osquery/utils/CMakeLists.txt`:
 
@@ -3769,7 +3805,9 @@ In `osquery/tables/system/tests/CMakeLists.txt`, add to the `osquery_tables_syst
     linux/tpm_info_tests.cpp
 ```
 
-No link change is needed. That target already links `osquery_tables_system_systemtable`, which links `osquery_utils_linux` PUBLIC in its `PLATFORM_LINUX` branch, so the TPM client headers and symbols are already reachable transitively.
+`osquery_tables_system_systemtable` must link `osquery_utils_linux_tpm2` in its
+`PLATFORM_LINUX` block for the table to reach the TPM client. The test target then picks it up
+transitively, since it already links `osquery_tables_system_systemtable`.
 
 In `tests/integration/tables/CMakeLists.txt`, remove `tpm_info.cpp` from the Windows-only `platform_source_files` list at line 345 and add it to the common `source_files` list instead, so it compiles on both platforms.
 
@@ -4129,7 +4167,15 @@ In `osquery/tables/system/CMakeLists.txt`, add to the `PLATFORM_LINUX` source li
       linux/tpm_endorsement_keys.cpp
 ```
 
-The Linux table needs both the TPM client and the shared formatter. `osquery_utils_linux` is already linked into the Linux block, so no link change is required.
+The Linux table needs the TPM client, which is a separate target, so add it to the
+`PLATFORM_LINUX` link block in the same file:
+
+```cmake
+  if(DEFINED PLATFORM_LINUX)
+    target_link_libraries(osquery_tables_system_systemtable PUBLIC
+      osquery_utils_linux
+      osquery_utils_linux_tpm2
+```
 
 - [ ] **Step 4: Run the test to verify it fails**
 
