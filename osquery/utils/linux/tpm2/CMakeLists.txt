@@ -14,6 +14,7 @@ function(generateOsqueryUtilsLinuxTpm2)
     constants.h
     marshal.h
     device.h
+    public_area.h
   )
 
   # Deliberately a separate target from osquery_utils_linux, which PUBLIC-links
@@ -25,6 +26,7 @@ function(generateOsqueryUtilsLinuxTpm2)
 
     marshal.cpp
     device.cpp
+    public_area.cpp
   )
 
   target_link_libraries(osquery_utils_linux_tpm2 PUBLIC
