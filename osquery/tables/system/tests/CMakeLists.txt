@@ -13,6 +13,7 @@ function(generateOsqueryTablesSystemTestsMergedtestsTest)
   set(source_files
     npm_packages_tests.cpp
     system_tables_tests.cpp
+    tpm_ek_tests.cpp
   )
 
   if(DEFINED PLATFORM_POSIX)
