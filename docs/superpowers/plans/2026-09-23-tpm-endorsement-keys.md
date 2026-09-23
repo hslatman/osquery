@@ -1412,7 +1412,7 @@ TEST_F(Tpm2DeviceTests, rejects_a_size_field_that_disagrees_with_the_input) {
 
 TEST_F(Tpm2DeviceTests, rejects_a_size_field_smaller_than_the_header) {
   auto raw = buildResponse(kStNoSessions, kRcSuccess, {});
-  ByteWriter patcher;
+
   // Rewrite the size field to 4, which is below the 10-byte minimum.
   raw[2] = 0x00;
   raw[3] = 0x00;
@@ -1501,6 +1501,8 @@ Create `osquery/utils/linux/tpm2/device.cpp`:
 
 #include <cerrno>
 #include <cstring>
+#include <iomanip>
+#include <sstream>
 
 #include <fcntl.h>
 #include <unistd.h>
@@ -1572,8 +1574,14 @@ Expected<Tpm2Response, Tpm2Error> parseResponse(
   }
 
   if (code != kRcSuccess) {
+    // Formatted through a stringstream rather than streaming std::hex into the
+    // error builder, which would leave the manipulator's effect unspecified and
+    // loses the zero padding that makes a TPM response code recognisable.
+    std::ostringstream stream;
+    stream << "0x" << std::hex << std::setw(8) << std::setfill('0') << code;
+
     return createError(Tpm2Error::ResponseCode)
-           << "TPM returned response code " << std::hex << code;
+           << "TPM returned response code " << stream.str();
   }
 
   Tpm2Response response;
