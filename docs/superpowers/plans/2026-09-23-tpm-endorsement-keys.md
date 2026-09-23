@@ -2129,6 +2129,9 @@ Create `osquery/utils/linux/tpm2/public_area.cpp`:
  * SPDX-License-Identifier: (Apache-2.0 OR GPL-2.0-only)
  */
 
+#include <iomanip>
+#include <sstream>
+
 #include <openssl/bn.h>
 #include <openssl/core_names.h>
 #include <openssl/param_build.h>
@@ -2139,6 +2142,13 @@ Create `osquery/utils/linux/tpm2/public_area.cpp`:
 namespace osquery::tpm2 {
 
 namespace {
+
+std::string toHex(std::uint16_t value) {
+  std::ostringstream stream;
+  stream << "0x" << std::hex << std::setw(4) << std::setfill('0') << value;
+
+  return stream.str();
+}
 
 /**
  * Walk a TPMT_SYM_DEF_OBJECT.
@@ -2328,7 +2338,7 @@ Expected<PublicArea, Tpm2Error> decodePublicArea(
 
   if (type != kAlgRsa && type != kAlgEcc) {
     return createError(Tpm2Error::UnsupportedAlgorithm)
-           << "Unsupported public area type: " << std::hex << type;
+           << "Unsupported public area type: " << toHex(type);
   }
 
   PublicArea area;
@@ -2370,7 +2380,7 @@ Expected<PublicArea, Tpm2Error> decodePublicArea(
 
   if (area.curve_id != kEccNistP256) {
     return createError(Tpm2Error::UnsupportedAlgorithm)
-           << "Unsupported ECC curve: " << std::hex << area.curve_id;
+           << "Unsupported ECC curve: " << toHex(area.curve_id);
   }
 
   if (!skipScheme(reader)) {
@@ -2773,12 +2783,22 @@ Create `osquery/utils/linux/tpm2/commands.cpp`:
  * SPDX-License-Identifier: (Apache-2.0 OR GPL-2.0-only)
  */
 
+#include <iomanip>
+#include <sstream>
+
 #include <osquery/utils/linux/tpm2/commands.h>
 #include <osquery/utils/linux/tpm2/constants.h>
 
 namespace osquery::tpm2 {
 
 namespace {
+
+std::string toHex(std::uint32_t value) {
+  std::ostringstream stream;
+  stream << "0x" << std::hex << std::setw(8) << std::setfill('0') << value;
+
+  return stream.str();
+}
 
 /// Open a command header, leaving the size field zeroed for patchCommandSize.
 ByteWriter beginCommand(std::uint16_t tag, std::uint32_t command_code) {
@@ -2828,8 +2848,8 @@ Expected<TpmProperties, Tpm2Error> parseGetCapabilityProperties(
 
   if (capability != kCapTpmProperties) {
     return createError(Tpm2Error::MalformedResponse)
-           << "GetCapability returned an unexpected capability: " << std::hex
-           << capability;
+           << "GetCapability returned an unexpected capability: "
+           << toHex(capability);
   }
 
   // The count is device-supplied. Check it against what is actually present
@@ -3485,7 +3505,7 @@ Expected<std::vector<std::uint8_t>, Tpm2Error> nvReadAll(
   const auto total = nv_public.get().data_size;
   if (total == 0) {
     return createError(Tpm2Error::NotFound)
-           << "NV index " << std::hex << nv_index << " holds no data";
+           << "NV index " << toHex(nv_index) << " holds no data";
   }
 
   if (chunk_size == 0) {
@@ -3535,7 +3555,7 @@ Expected<std::vector<std::uint8_t>, Tpm2Error> nvReadAll(
   }
 
   return createError(Tpm2Error::NotFound)
-         << "Could not read NV index " << std::hex << nv_index
+         << "Could not read NV index " << toHex(nv_index)
          << " with index or owner authorization";
 }
 ```
