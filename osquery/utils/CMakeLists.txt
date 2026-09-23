@@ -178,6 +178,7 @@ function(generateOsqueryUtilsUtilstestsTest)
       tests/linux/tpm2_device_tests.cpp
       tests/linux/tpm2_public_area_tests.cpp
       tests/linux/tpm2_commands_tests.cpp
+      tests/linux/tpm2_nv_tests.cpp
     )
   endif()
 
