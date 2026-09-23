@@ -18,6 +18,7 @@
 - **Absent or inaccessible hardware is never an error.** `VLOG(1)` and an empty result. Never `LOG(ERROR)`. osquery runs on a great many TPM-less hosts.
 - **A device-reported length is never trusted as a length.** All response parsing is bounds-checked inside `marshal`.
 - **No `TPM2_CreatePrimary`.** No auth sessions beyond the fixed password auth area required by `TPM2_NV_Read`.
+- **CMake requires a listed source file to exist at configure time.** Adding a `.cpp` to a `CMakeLists.txt` before writing it does not produce a link error — it produces `CMake Error: Cannot find source file`, and the generate step fails before anything compiles. So each task's red state creates the `.cpp` as a **stub** first: the license header, the necessary `#include`, and an empty namespace with a comment. The build then proceeds to a genuine undefined-symbol link failure, which is the red state that actually proves the test is exercising the code. Verified in Task 1 against this tree.
 - **Every file starts with the osquery license header** (copy verbatim from any existing source file: `Copyright (c) 2014-present, The osquery authors`, `SPDX-License-Identifier: (Apache-2.0 OR GPL-2.0-only)`).
 - **Formatting is enforced.** Run `cmake --build . --target format_check` before every commit; `--target format` fixes.
 - **Column semantics that must appear verbatim in the spec `.table` descriptions:** `activated`, `enabled` and `owned` are TPM 1.2 vocabulary mapped approximately onto TPM 2.0 capabilities on Linux.
@@ -56,7 +57,9 @@ RUN ARCH=$(uname -m) && \
 WORKDIR /src
 EOF
 
-docker build -t osquery-dev -f ~/osquery-dev.Dockerfile ~
+# Build from stdin: the Dockerfile needs no local files, so it gets no build
+# context. Passing a directory here would upload all of it to the daemon.
+docker build -t osquery-dev - < ~/osquery-dev.Dockerfile
 ```
 
 Then, for every Linux build and test step in this plan:
@@ -242,6 +245,7 @@ Create `osquery/tables/system/tests/tpm_ek_tests.cpp`:
 #include <gtest/gtest.h>
 
 #include <openssl/evp.h>
+#include <openssl/rsa.h>
 
 #include <osquery/tables/system/tpm_ek.hpp>
 
@@ -407,6 +411,8 @@ cmake --build . -j $(sysctl -n hw.ncpu) --target osquery_tables_system_tests_sys
 ```
 
 Expected: the **build fails** with an undefined symbol for `evpPkeyToPem`, `spkiSha256Hex`, `endorsementKeyToRow` and `makeEvpPkeyRef`. A link failure is the correct red state here — there is no implementation yet.
+
+Create `osquery/tables/system/tpm_ek.cpp` as a stub first — license header, the matching `#include`, and an empty namespace — or CMake fails at generate time with `Cannot find source file` and nothing compiles. See Global Constraints.
 
 - [ ] **Step 5: Write the implementation**
 
@@ -1006,6 +1012,8 @@ cmake --build . -j $(nproc) --target osquery_utils_utilstests-test
 
 Expected: the **build fails** with undefined references to `ByteReader::readU16`, `ByteWriter::writeU32` and the rest — `marshal.cpp` does not exist yet.
 
+Create `osquery/utils/linux/tpm2/marshal.cpp` as a stub first — license header, the matching `#include`, and an empty namespace — or CMake fails at generate time with `Cannot find source file` and nothing compiles. See Global Constraints.
+
 - [ ] **Step 6: Write the implementation**
 
 Create `osquery/utils/linux/tpm2/marshal.cpp`:
@@ -1426,6 +1434,8 @@ cmake --build . -j $(nproc) --target osquery_utils_utilstests-test
 
 Expected: the **build fails** with undefined references to `parseResponse` and `Tpm2Device::open`.
 
+Create `osquery/utils/linux/tpm2/device.cpp` as a stub first — license header, the matching `#include`, and an empty namespace — or CMake fails at generate time with `Cannot find source file` and nothing compiles. See Global Constraints.
+
 - [ ] **Step 5: Write the implementation**
 
 Create `osquery/utils/linux/tpm2/device.cpp`:
@@ -1733,6 +1743,7 @@ Create `osquery/utils/tests/linux/tpm2_public_area_tests.cpp`. The builders mirr
 
 #include <gtest/gtest.h>
 
+#include <openssl/bn.h>
 #include <openssl/evp.h>
 
 #include <osquery/utils/linux/tpm2/constants.h>
@@ -2017,6 +2028,8 @@ cmake --build . -j $(nproc) --target osquery_utils_utilstests-test
 ```
 
 Expected: the **build fails** with an undefined reference to `decodePublicArea`.
+
+Create `osquery/utils/linux/tpm2/public_area.cpp` as a stub first — license header, the matching `#include`, and an empty namespace — or CMake fails at generate time with `Cannot find source file` and nothing compiles. See Global Constraints.
 
 - [ ] **Step 6: Write the implementation**
 
@@ -2649,6 +2662,8 @@ cmake --build . -j $(nproc) --target osquery_utils_utilstests-test
 
 Expected: the **build fails** with undefined references to `buildGetCapability`, `parseGetCapabilityProperties`, `buildReadPublic` and `parseReadPublic`.
 
+Create `osquery/utils/linux/tpm2/commands.cpp` as a stub first — license header, the matching `#include`, and an empty namespace — or CMake fails at generate time with `Cannot find source file` and nothing compiles. See Global Constraints.
+
 - [ ] **Step 5: Write the implementation**
 
 Create `osquery/utils/linux/tpm2/commands.cpp`:
@@ -2946,6 +2961,7 @@ Create `osquery/utils/tests/linux/tpm2_nv_tests.cpp`:
 #include <gtest/gtest.h>
 
 #include <openssl/evp.h>
+#include <openssl/rsa.h>
 #include <openssl/x509.h>
 
 #include <osquery/utils/linux/tpm2/commands.h>
@@ -3258,6 +3274,8 @@ cmake --build . -j $(nproc) --target osquery_utils_utilstests-test
 ```
 
 Expected: the **build fails** with undefined references to `buildNvReadPublic`, `parseNvReadPublic`, `buildNvRead`, `parseNvRead` and `publicKeyFromCertificate`.
+
+Create `osquery/utils/linux/tpm2/ek_certificate.cpp` as a stub first — license header, the matching `#include`, and an empty namespace — or CMake fails at generate time with `Cannot find source file` and nothing compiles. See Global Constraints.
 
 - [ ] **Step 6: Implement the NV commands**
 
@@ -3739,6 +3757,8 @@ cmake --build . -j $(nproc) --target osquery_tables_system_linux_tests-test
 
 Expected: the **build fails** with an undefined reference to `populateTpmInfoRow`.
 
+Create `osquery/tables/system/linux/tpm_info.cpp` as a stub first — license header, the matching `#include`, and an empty namespace — or CMake fails at generate time with `Cannot find source file` and nothing compiles. See Global Constraints.
+
 - [ ] **Step 5: Write the implementation**
 
 Create `osquery/tables/system/linux/tpm_info.cpp`:
@@ -4093,6 +4113,8 @@ cmake --build . -j $(nproc) --target tests_integration_tables-test
 ```
 
 Expected: the **build fails** with an undefined reference to `genTpmEndorsementKeys`, which the generated table registration expects.
+
+Create `osquery/tables/system/linux/tpm_endorsement_keys.cpp` as a stub first — license header, the matching `#include`, and an empty namespace — or CMake fails at generate time with `Cannot find source file` and nothing compiles. See Global Constraints.
 
 - [ ] **Step 5: Write the implementation**
 
