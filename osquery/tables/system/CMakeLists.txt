@@ -99,6 +99,7 @@ function(generateOsqueryTablesSystemSystemtable)
       linux/selinux_settings.cpp
       linux/apparmor_profiles.cpp
       linux/systemd_units.cpp
+      linux/tpm_endorsement_keys.cpp
       linux/tpm_info.cpp
       linux/cpu_info.cpp
       linux/cpu_features.cpp
@@ -300,6 +301,7 @@ function(generateOsqueryTablesSystemSystemtable)
   if(DEFINED PLATFORM_LINUX)
     target_link_libraries(osquery_tables_system_systemtable PUBLIC
       osquery_utils_linux
+      osquery_utils_linux_tpm2
       osquery_utils_system_boottime
       thirdparty_libdevmapper
       thirdparty_libcryptsetup
