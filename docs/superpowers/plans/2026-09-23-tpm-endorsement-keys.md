@@ -4938,3 +4938,35 @@ One spec item is deliberately **not** implemented as written: the spec's Windows
 - The CMake functions wrapping the two test targets are `generateOsqueryTablesSystemTestsSystemtablestestsTest` (line 90) and `generateOsqueryTablesSystemLinuxTests` (line 30).
 
 Still unverified, because they cannot be checked from macOS and are called out at their point of use: the exact `ncrypt` link-library spelling for the Windows toolchain, and whether the `bcrypt.h` / `ncrypt.h` include order survives `format_check`. Both are flagged in Task 9 Step 5 with the fix to try.
+
+---
+
+## Execution status
+
+All nine tasks are implemented and committed on `tpm-endorsement-keys`. Verified on Linux in the
+container described under Build Environment:
+
+| | Result |
+|---|---|
+| TPM unit tests | 73 pass — 61 in `osquery_utils_utilstests-test`, 12 `TpmInfoTests` |
+| TPM integration tests | 2 pass — `TpmEndorsementKeys.test_sanity`, `TpmInfo.test_sanity` |
+| `tpm_info` on Linux | Registered, 9 columns, 0 rows and silent stderr with no TPM |
+| `tpm_endorsement_keys` on Linux | Registered, 7 columns, 0 rows and silent stderr with no TPM |
+| Formatting | Clean against `master` |
+
+**Outstanding: Task 9 Steps 4 and 5, the Windows verification.** The Windows implementation has
+never been compiled — it cannot be, on this machine. Two things in particular are unverified and
+are the likely first failures:
+
+- the `ncrypt` link-library spelling, which may need to be `ncrypt.lib`
+- whether the `bcrypt.h` / `ncrypt.h` include order survives `format_check`, since both need
+  `windows.h` first and are wrapped in a `clang-format off` guard for that reason
+
+To finish: push the branch to a fork and read the `build` workflow's Windows job. `origin` is the
+upstream `osquery/osquery` repository, so pushing there directly creates a public branch and was
+deliberately not done as part of this execution.
+
+Also outstanding, and independent of the Windows work: the manual verification matrix above.
+Every automated test here passes with no TPM present, by design, so none of them has exercised a
+real endorsement key. The `swtpm` row is the important one — it is the case that must return zero
+rows without a single `LOG(ERROR)`.
