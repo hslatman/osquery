@@ -253,6 +253,7 @@ function(generateOsqueryTablesSystemSystemtable)
       windows/wmi_filter_consumer_binding.cpp
       windows/wmi_script_event_consumers.cpp
       windows/deviceguard_status.cpp
+      windows/tpm_endorsement_keys.cpp
       windows/tpm_info.cpp
       windows/prefetch.cpp
       windows/token_privileges.cpp
@@ -295,6 +296,7 @@ function(generateOsqueryTablesSystemSystemtable)
   else()
     target_link_libraries(osquery_tables_system_systemtable PRIVATE
       osquery_system_usersgroups_caches
+      ncrypt
     )
   endif()
 
