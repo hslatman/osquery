@@ -61,10 +61,12 @@ FROM ubuntu:24.04
 RUN apt-get update && apt-get install -y --no-install-recommends \
       git python3 bison flex make cmake ccache ca-certificates wget xz-utils \
     && rm -rf /var/lib/apt/lists/*
+# 1.2.0, not the 1.3.0 the building.md docs recommend: see the toolchain note
+# below. This is the version CI actually validates against.
 RUN ARCH=$(uname -m) && \
-    wget -q https://github.com/osquery/osquery-toolchain/releases/download/1.3.0/osquery-toolchain-1.3.0-${ARCH}.tar.xz && \
-    tar xf osquery-toolchain-1.3.0-${ARCH}.tar.xz -C /usr/local && \
-    rm osquery-toolchain-1.3.0-${ARCH}.tar.xz
+    wget -q https://github.com/osquery/osquery-toolchain/releases/download/1.2.0/osquery-toolchain-1.2.0-${ARCH}.tar.xz && \
+    tar xf osquery-toolchain-1.2.0-${ARCH}.tar.xz -C /usr/local && \
+    rm osquery-toolchain-1.2.0-${ARCH}.tar.xz
 WORKDIR /src
 EOF
 
@@ -84,6 +86,10 @@ cmake -DOSQUERY_BUILD_TESTS=ON -DOSQUERY_TOOLCHAIN_SYSROOT=/usr/local/osquery-to
 cmake --build . -j $(nproc) --target <test target>
 ctest -R <test target> -V
 ```
+
+**Toolchain version: use 1.2.0, not the 1.3.0 the docs recommend.** `.github/workflows/hosted_runners.yml:44` pins `OSQUERY_TOOLCHAIN_VERSION: 1.2.0`, while `docs/wiki/development/building.md:36` still tells you to fetch 1.3.0 (and describes the compiler as Clang 9.0.1, which is stale by nine major versions). 1.3.0 ships Clang 18.1.8, which promoted `-Wenum-constexpr-conversion` to an error; the vendored Boost MPL trips it, and `osquery/remote/http_client.cpp` — pre-existing code, untouched by this work — then fails to compile. Any target depending on `osquery_remote_httpclient` is blocked, which includes `osquery_tables_system_linux_tests-test` and `tests_integration_tables-test`, though not `osquery_utils_utilstests-test`.
+
+Matching CI is the higher-fidelity option and what the Dockerfile above now does. If you are already several hours into a 1.3.0 build and do not want to start over, adding `-DCMAKE_CXX_FLAGS="-Wno-enum-constexpr-conversion"` to the configure line unblocks it; the suppression only silences a diagnostic inside third-party Boost headers and touches nothing in this work. That is what this session did, and CI remains the authoritative check either way. Discovered in Task 7.
 
 **Do not run host git commands while a container build is active.** The host and the container share one working tree and one `.git`, and git writes an *absolute* gitdir pointer into a submodule's `.git` file during a clone, normalising it to a relative path only once that clone completes. A host command that walks submodules mid-clone fails with `fatal: not a git repository: /src/.git/modules/...`. Nothing is corrupted and no cleanup is needed; wait for the container to go idle and re-run. Observed while executing Task 1. The formatting check is unaffected because it now runs inside the container, but `git status`, `git add` and `git commit` on the host are all worth deferring until a container build finishes.
 
@@ -4079,15 +4085,37 @@ Expected: PASS, with all twelve `TpmInfoTests` cases green.
 
 - [ ] **Step 7: Downgrade the Windows log levels**
 
-In `osquery/tables/system/windows/tpm_info.cpp`, replace every `LOG(ERROR)` with `VLOG(1)`. There are nine of them. They currently fire on machines that simply have no TPM, and the table now also runs on Linux where that is far more common.
+`osquery/tables/system/windows/tpm_info.cpp` has nine `LOG(ERROR)` calls. Downgrade **eight**
+of them to `VLOG(1)` — the ones that fire on machines that simply have no TPM, or a TPM that
+does not implement a given property. The table now also runs on Linux, where TPM-less is far
+more common.
 
-Verify none remain:
+Keep the ninth. The `SysAllocString` failure at line 38 is an out-of-memory condition, not an
+absent TPM; downgrading it would hide a genuine fault behind a verbosity flag.
 
 ```bash
-grep -c "LOG(ERROR)" /src/osquery/tables/system/windows/tpm_info.cpp
+grep -n "LOG(ERROR)" /src/osquery/tables/system/windows/tpm_info.cpp
 ```
 
-Expected: `0`.
+Expected: one remaining hit, the `Failed to allocate the WMI class namespace string` line.
+
+**This file is CRLF, alone among the Windows table sources.** Running `clang-format -i` on it
+rewrites every line ending to LF and turns an 8-line change into a 143-line whole-file diff
+that buries the actual change. After formatting, convert it back:
+
+```bash
+python3 -c "
+import pathlib
+p = pathlib.Path('osquery/tables/system/windows/tpm_info.cpp')
+d = p.read_bytes()
+p.write_bytes(d.replace(b'\n', b'\r\n')) if b'\r\n' not in d else None
+"
+git diff --stat osquery/tables/system/windows/tpm_info.cpp
+```
+
+Expected: 16 insertions, 16 deletions. If you see 143, the line endings flipped. The CRLF is
+almost certainly an old accident worth raising upstream separately — but not inside this PR,
+where it would obscure the change. Verified in Task 7.
 
 - [ ] **Step 8: Build the integration test and confirm the whole suite**
 
@@ -4097,7 +4125,14 @@ cmake --build . -j $(nproc) --target tests_integration_tables-test
 ctest -R tests_integration_tables-test -V
 ```
 
-Expected: PASS. On a TPM-less container `tpm_info` returns no rows and `validate_rows` passes trivially, which is the correct behavior.
+Expected: `TpmInfo.test_sanity` PASSES. On a TPM-less container `tpm_info` returns no rows and
+`validate_rows` passes trivially, which is the correct behavior.
+
+Four unrelated tests fail in this container and are **not** caused by this work:
+`processOpenSockets`, `pythonPackages`, `InterfaceIpv6Test` and `ProcessOpenPipesTest`. They are
+Docker environment artifacts — no IPv6, no installed Python packages, restricted socket and
+pipe enumeration. Check the named TPM test rather than the suite's exit status. Observed in
+Task 7.
 
 - [ ] **Step 9: Check formatting and commit**
 
@@ -4401,12 +4436,22 @@ Expected: PASS. In a TPM-less container the table returns no rows.
 Then confirm the table registers and answers:
 
 ```bash
-cmake --build . -j $(nproc) --target osqueryi
-./osquery/osqueryi --line "select * from tpm_endorsement_keys"
-./osquery/osqueryi --line "select * from tpm_info"
+# There is no "osqueryi" target: the shell is a symlink that create_osqueryi
+# makes next to the osqueryd binary.
+cmake --build . -j $(nproc) --target osqueryd create_osqueryi
+
+# Prove the table is registered, not merely that the query printed nothing.
+./osquery/osqueryi --json "select count(*) as n from tpm_endorsement_keys"
+./osquery/osqueryi --json "select name, type from pragma_table_info(\"tpm_endorsement_keys\")"
+
+# Prove nothing is written to stderr on a host with no TPM.
+./osquery/osqueryi "select * from tpm_endorsement_keys" 2>&1 1>/dev/null
 ```
 
-Expected: both queries succeed and return zero rows in the container, with no `E` level log lines. Any `LOG(ERROR)` output here is a bug in this task.
+Expected: `count` is 0, every column is listed with its declared type, and the stderr check
+prints **nothing at all**. An empty result from `select *` alone proves little — it looks
+identical to a binary that failed to start — which is why the count and `pragma_table_info`
+checks are here. Any output on stderr is a `LOG(ERROR)` that should have been `VLOG(1)`.
 
 - [ ] **Step 7: Check formatting and commit**
 
