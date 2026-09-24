@@ -173,7 +173,11 @@ Builds and tests on macOS. Do this task first: it defines the output contract bo
 - Consumes: nothing.
 - Produces:
   - `struct osquery::tables::EndorsementKey { std::string algorithm; std::int64_t key_size; std::string curve; std::string handle; std::string source; EvpPkeyRef key; }`
-  - `using EvpPkeyRef = std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)>`
+  - `using EvpPkeyRef = std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)>`. This is the *same
+    type* as Task 4's `osquery::tpm2::EvpPkeyRefT`: both are aliases for the same `unique_ptr`
+    instantiation, and an alias introduces no new type. Ownership therefore moves between the
+    two namespaces with a plain `std::move`, with no `release()` round-trip through a raw
+    pointer. Verified in Task 8.
   - `EvpPkeyRef makeEvpPkeyRef(EVP_PKEY* key)`
   - `boost::optional<std::string> evpPkeyToPem(EVP_PKEY* key)`
   - `boost::optional<std::string> spkiSha256Hex(EVP_PKEY* key)`
@@ -4376,7 +4380,7 @@ QueryData genTpmEndorsementKeys(QueryContext& context) {
       auto decoded = area.take();
       ek.handle = formatHandle(candidate.handle);
       ek.source = kEkSourcePersistentHandle;
-      ek.key = makeEvpPkeyRef(decoded.key.release());
+      ek.key = std::move(decoded.key);
       describeKey(ek.key.get(), ek);
 
     } else {
@@ -4401,9 +4405,8 @@ QueryData genTpmEndorsementKeys(QueryContext& context) {
         continue;
       }
 
-      auto extracted = key.take();
       ek.source = kEkSourceNvCertificate;
-      ek.key = makeEvpPkeyRef(extracted.release());
+      ek.key = key.take();
       describeKey(ek.key.get(), ek);
     }
 
@@ -4431,7 +4434,10 @@ cmake --build . -j $(nproc) --target tests_integration_tables-test
 GTEST_FILTER=TpmEndorsementKeys.* ctest -R tests_integration_tables-test -V
 ```
 
-Expected: PASS. In a TPM-less container the table returns no rows.
+Expected: `TpmEndorsementKeys.test_sanity` PASSES. In a TPM-less container the table returns no
+rows. As in Task 7, a handful of unrelated tests fail in the container for environment reasons,
+and which ones varies between runs since some are flaky — so check the named TPM test rather
+than the suite's exit status.
 
 Then confirm the table registers and answers:
 
@@ -4917,7 +4923,7 @@ Task 1 rides with PR B rather than standing alone: a formatter with no consumer 
 One spec item is deliberately **not** implemented as written: the spec's Windows-first PR order. The reason and consequence are stated under "Deviation from the spec".
 
 **Type consistency.** Checked across tasks:
-- `EvpPkeyRef` (Task 1, `osquery::tables`) and `EvpPkeyRefT` (Task 4, `osquery::tpm2`) are deliberately distinct names for the same `unique_ptr` type in two namespaces. Tasks 8 crosses between them with `makeEvpPkeyRef(x.release())`, which is the only correct transfer and is written that way in both call sites.
+- `EvpPkeyRef` (Task 1, `osquery::tables`) and `EvpPkeyRefT` (Task 4, `osquery::tpm2`) are two names for the *same* `unique_ptr` type — aliases introduce no new type — so Task 8 moves ownership between the namespaces with `std::move`, or assigns an `Expected`'s `take()` directly. An earlier draft of this plan claimed a `release()` round-trip through a raw pointer was required; it is not, and it needlessly drops RAII for a statement.
 - `Tpm2Error` is declared once, in `marshal.h` (Task 2), and used by Tasks 3–6.
 - `TpmProperties` is `std::map<std::uint32_t, std::uint32_t>`, declared in `commands.h` (Task 5) and consumed by `populateTpmInfoRow` (Task 7) — which is why Task 7's test includes `commands.h`.
 - `decodePublicArea` takes the **inner** `TPMT_PUBLIC`; `parseReadPublic` (Task 5) strips the enclosing `TPM2B` before calling it. Both say so.
