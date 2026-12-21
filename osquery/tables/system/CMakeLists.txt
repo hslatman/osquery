@@ -21,6 +21,7 @@ function(generateOsqueryTablesSystemSystemtable)
     ssh_keys.cpp
     ssh_configs.cpp
     system_utils.cpp
+    tpm_ek.cpp
     uptime.cpp
   )
 
@@ -98,6 +99,8 @@ function(generateOsqueryTablesSystemSystemtable)
       linux/selinux_settings.cpp
       linux/apparmor_profiles.cpp
       linux/systemd_units.cpp
+      linux/tpm_endorsement_keys.cpp
+      linux/tpm_info.cpp
       linux/cpu_info.cpp
       linux/cpu_features.cpp
       linux/gpu_info.cpp
@@ -250,6 +253,7 @@ function(generateOsqueryTablesSystemSystemtable)
       windows/wmi_filter_consumer_binding.cpp
       windows/wmi_script_event_consumers.cpp
       windows/deviceguard_status.cpp
+      windows/tpm_endorsement_keys.cpp
       windows/tpm_info.cpp
       windows/prefetch.cpp
       windows/token_privileges.cpp
@@ -292,12 +296,14 @@ function(generateOsqueryTablesSystemSystemtable)
   else()
     target_link_libraries(osquery_tables_system_systemtable PRIVATE
       osquery_system_usersgroups_caches
+      ncrypt
     )
   endif()
 
   if(DEFINED PLATFORM_LINUX)
     target_link_libraries(osquery_tables_system_systemtable PUBLIC
       osquery_utils_linux
+      osquery_utils_linux_tpm2
       osquery_utils_system_boottime
       thirdparty_libdevmapper
       thirdparty_libcryptsetup
@@ -334,6 +340,7 @@ function(generateOsqueryTablesSystemSystemtable)
     secureboot.hpp
     smbios_utils.h
     system_utils.h
+    tpm_ek.hpp
     user_groups.h
   )
 
@@ -368,6 +375,7 @@ function(generateOsqueryTablesSystemSystemtable)
       linux/pci_devices.h
       linux/processes.h
       linux/smbios_utils.h
+      linux/tpm_info.h
       linux/usb_devices.h
     )
 

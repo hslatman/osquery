@@ -230,6 +230,8 @@ function(generateTestsIntegrationTablesTestsTest)
       startup_items.cpp
       syslog_events.cpp
       systemd_units.cpp
+      tpm_endorsement_keys.cpp
+      tpm_info.cpp
       yum_sources.cpp
     )
 
@@ -381,6 +383,7 @@ function(generateTestsIntegrationTablesTestsTest)
       wmi_filter_consumer_binding.cpp
       wmi_script_event_consumers.cpp
       deviceguard_status.cpp
+      tpm_endorsement_keys.cpp
       tpm_info.cpp
       security_profile_info.cpp
       recent_files.cpp
