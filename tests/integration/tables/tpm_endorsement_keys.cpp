@@ -8,7 +8,7 @@
  */
 
 // Sanity check integration test for tpm_endorsement_keys
-// Spec file: specs/linux/tpm_endorsement_keys.table
+// Spec file: specs/linwin/tpm_endorsement_keys.table
 
 #include <osquery/tests/integration/tables/helper.h>
 #include <osquery/utils/info/platform_type.h>
