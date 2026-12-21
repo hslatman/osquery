@@ -9,6 +9,7 @@
 
 #include <iomanip>
 #include <sstream>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -103,13 +104,14 @@ EndorsementKey readCandidate(const tpm2::Tpm2Device& device,
   return ek;
 }
 
-} // namespace
-
-QueryData genTpmEndorsementKeys(QueryContext& context) {
-  auto device = tpm2::Tpm2Device::open();
+/// Append the endorsement keys of one TPM to results.
+void genDeviceEndorsementKeys(const std::string& device_name,
+                              QueryData& results) {
+  auto device = tpm2::Tpm2Device::open(device_name);
   if (device.isError()) {
-    VLOG(1) << "tpm_endorsement_keys: no usable TPM device";
-    return {};
+    VLOG(1) << "tpm_endorsement_keys: cannot open " << device_name << ": "
+            << device.getError().getMessage();
+    return;
   }
 
   auto opened = device.take();
@@ -126,8 +128,6 @@ QueryData genTpmEndorsementKeys(QueryContext& context) {
     }
   }
 
-  QueryData results;
-
   for (const auto& candidate : kCandidates) {
     auto ek = readCandidate(opened, candidate, nv_chunk);
     if (ek.key == nullptr) {
@@ -137,11 +137,22 @@ QueryData genTpmEndorsementKeys(QueryContext& context) {
     auto row = endorsementKeyToRow(ek);
     if (!row.has_value()) {
       VLOG(1) << "tpm_endorsement_keys: failed to encode the "
-              << candidate.algorithm << " endorsement key";
+              << candidate.algorithm << " endorsement key of " << device_name;
       continue;
     }
 
+    (*row)["device"] = device_name;
     results.push_back(std::move(*row));
+  }
+}
+
+} // namespace
+
+QueryData genTpmEndorsementKeys(QueryContext& context) {
+  QueryData results;
+
+  for (const auto& device_name : tpm2::listTpmDevices()) {
+    genDeviceEndorsementKeys(device_name, results);
   }
 
   return results;

@@ -7,11 +7,14 @@
  * SPDX-License-Identifier: (Apache-2.0 OR GPL-2.0-only)
  */
 
+#include <algorithm>
+#include <cctype>
 #include <cerrno>
 #include <cstring>
 #include <iomanip>
 #include <sstream>
 
+#include <dirent.h>
 #include <fcntl.h>
 #include <unistd.h>
 
@@ -101,18 +104,62 @@ Expected<Tpm2Response, Tpm2Error> parseResponse(
   return response;
 }
 
-Expected<Tpm2Device, Tpm2Error> Tpm2Device::open() {
-  // The resource manager is shareable; the raw device is not. Prefer the
-  // former so we never collide with tpm2-abrmd or another consumer.
-  for (const auto* path : {kDeviceResourceManager, kDeviceRaw}) {
-    const auto fd = ::open(path, O_RDWR | O_CLOEXEC);
-    if (fd >= 0) {
-      return Tpm2Device(fd);
+std::vector<std::string> listTpmDevices(const std::string& class_dir) {
+  std::vector<std::string> devices;
+
+  auto* dir = ::opendir(class_dir.c_str());
+  if (dir == nullptr) {
+    return devices;
+  }
+
+  while (const auto* entry = ::readdir(dir)) {
+    const std::string name{entry->d_name};
+    if (!resourceManagerPath(name).empty()) {
+      devices.push_back(name);
     }
   }
 
-  return createError(Tpm2Error::DeviceUnavailable)
-         << "No usable TPM device node";
+  ::closedir(dir);
+
+  std::sort(devices.begin(), devices.end());
+
+  return devices;
+}
+
+std::string resourceManagerPath(const std::string& device_name) {
+  const std::string prefix{"tpm"};
+  if (device_name.size() <= prefix.size() ||
+      device_name.compare(0, prefix.size(), prefix) != 0) {
+    return "";
+  }
+
+  const auto number = device_name.substr(prefix.size());
+  const auto all_digits =
+      std::all_of(number.begin(), number.end(), [](unsigned char c) {
+        return std::isdigit(c) != 0;
+      });
+  if (!all_digits) {
+    return "";
+  }
+
+  return "/dev/tpmrm" + number;
+}
+
+Expected<Tpm2Device, Tpm2Error> Tpm2Device::open(
+    const std::string& device_name) {
+  const auto path = resourceManagerPath(device_name);
+  if (path.empty()) {
+    return createError(Tpm2Error::DeviceUnavailable)
+           << "Not a TPM device name: " << device_name;
+  }
+
+  const auto fd = ::open(path.c_str(), O_RDWR | O_CLOEXEC);
+  if (fd < 0) {
+    return createError(Tpm2Error::DeviceUnavailable)
+           << "Failed to open " << path << ": " << std::strerror(errno);
+  }
+
+  return Tpm2Device(fd);
 }
 
 Tpm2Device::Tpm2Device(int fd) : fd_(fd) {}

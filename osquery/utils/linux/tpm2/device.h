@@ -10,9 +10,11 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include <osquery/utils/expected/expected.h>
+#include <osquery/utils/linux/tpm2/constants.h>
 #include <osquery/utils/linux/tpm2/marshal.h>
 
 namespace osquery::tpm2 {
@@ -37,16 +39,26 @@ struct Tpm2Response final {
 Expected<Tpm2Response, Tpm2Error> parseResponse(
     const std::vector<std::uint8_t>& raw);
 
+/// The kernel names of the TPMs listed in class_dir, such as "tpm0", sorted.
+/// Empty when the directory does not exist, which means there is no TPM.
+std::vector<std::string> listTpmDevices(
+    const std::string& class_dir = kTpmClassDirectory);
+
+/// The resource manager node for a TPM's kernel name: "/dev/tpmrm0" for
+/// "tpm0". Empty for anything that is not a TPM name.
+std::string resourceManagerPath(const std::string& device_name);
+
 /**
- * @brief An open handle to the TPM character device.
+ * @brief An open handle to a TPM, through the kernel's resource manager.
  *
- * Prefers /dev/tpmrm0, the in-kernel resource manager, which is shareable with
- * other users such as tpm2-abrmd. Falls back to /dev/tpm0, which is
- * exclusive-access. Move-only; the descriptor is closed on destruction.
+ * Only ever opens /dev/tpmrmN (Linux 4.12+), which is shareable with other
+ * users. Never /dev/tpmN, which only one process may hold open at a time.
+ * Move-only; the descriptor is closed on destruction.
  */
 class Tpm2Device final {
  public:
-  static Expected<Tpm2Device, Tpm2Error> open();
+  /// Open the TPM with the given kernel name, such as "tpm0".
+  static Expected<Tpm2Device, Tpm2Error> open(const std::string& device_name);
 
   ~Tpm2Device();
 

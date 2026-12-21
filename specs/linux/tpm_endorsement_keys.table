@@ -9,6 +9,9 @@ schema([
   Column("public_key_sha256", TEXT, "SHA-256 of the DER SubjectPublicKeyInfo"),
   Column("source", TEXT, "Where the key was obtained: persistent_handle, nv_certificate, or pcp"),
 ])
+extended_schema(LINUX, [
+  Column("device", TEXT, "Kernel name of the TPM the key belongs to, such as tpm0"),
+])
 implementation("tpm_endorsement_keys@genTpmEndorsementKeys")
 examples([
   "select * from tpm_endorsement_keys",

@@ -87,9 +87,7 @@ constexpr std::size_t kMaxResponseSize{4096};
 /// Fallback NV read chunk used when TPM_PT_NV_BUFFER_MAX is unavailable.
 constexpr std::uint32_t kDefaultNvBufferMax{512};
 
-/// Device nodes, in preference order. tpmrm0 is the in-kernel resource
-/// manager and is shareable; tpm0 is exclusive-access.
-constexpr const char* kDeviceResourceManager{"/dev/tpmrm0"};
-constexpr const char* kDeviceRaw{"/dev/tpm0"};
+/// Where the kernel lists TPMs, one entry per TPM named tpmN.
+constexpr const char* kTpmClassDirectory{"/sys/class/tpm"};
 
 } // namespace osquery::tpm2
