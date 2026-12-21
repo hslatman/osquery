@@ -100,7 +100,9 @@ TEST_F(Tpm2CommandsTests, parses_tpm_properties) {
   auto result = parseGetCapabilityProperties(payload);
   ASSERT_FALSE(result.isError());
 
-  auto properties = result.take();
+  auto page = result.take();
+  EXPECT_FALSE(page.more_data);
+  const auto& properties = page.properties;
   ASSERT_EQ(properties.size(), 2U);
   EXPECT_EQ(properties.at(kPtManufacturer), 0x49465800U);
   EXPECT_EQ(properties.at(kPtVendorString1), 0x534C4239U);
@@ -111,7 +113,7 @@ TEST_F(Tpm2CommandsTests, parses_an_empty_property_list) {
 
   auto result = parseGetCapabilityProperties(payload);
   ASSERT_FALSE(result.isError());
-  EXPECT_TRUE(result.take().empty());
+  EXPECT_TRUE(result.take().properties.empty());
 }
 
 TEST_F(Tpm2CommandsTests, rejects_a_property_count_larger_than_the_payload) {
@@ -139,6 +141,186 @@ TEST_F(Tpm2CommandsTests, rejects_a_payload_for_a_different_capability) {
   auto result = parseGetCapabilityProperties(writer.buffer());
   ASSERT_TRUE(result.isError());
   EXPECT_EQ(result.getErrorCode(), Tpm2Error::MalformedResponse);
+}
+
+TEST_F(Tpm2CommandsTests, reports_that_the_tpm_has_more_properties) {
+  auto payload = buildPropertiesPayload({{kPtManufacturer, 1}}, 1);
+
+  auto result = parseGetCapabilityProperties(payload);
+  ASSERT_FALSE(result.isError());
+  EXPECT_TRUE(result.get().more_data);
+}
+
+TEST_F(Tpm2CommandsTests, rejects_a_more_data_value_other_than_yes_or_no) {
+  // moreData is a TPMI_YES_NO: anything but 0 or 1 is a malformed response.
+  auto payload = buildPropertiesPayload({{kPtManufacturer, 1}}, 2);
+
+  auto result = parseGetCapabilityProperties(payload);
+  ASSERT_TRUE(result.isError());
+  EXPECT_EQ(result.getErrorCode(), Tpm2Error::MalformedResponse);
+}
+
+namespace {
+
+/// A TPM holding the given properties. Like a real one, it answers a request
+/// with the properties from the requested one onward, at most page_size of
+/// them, and sets moreData while any remain. It does not stop at the end of
+/// the requested range.
+class FakeTpm final {
+ public:
+  FakeTpm(TpmProperties properties, std::size_t page_size)
+      : properties_(std::move(properties)), page_size_(page_size) {}
+
+  Expected<Tpm2Response, Tpm2Error> operator()(
+      const std::vector<std::uint8_t>& command) {
+    ++requests;
+
+    ByteReader reader(command);
+    std::uint16_t tag{0};
+    std::uint32_t size{0};
+    std::uint32_t code{0};
+    std::uint32_t capability{0};
+    std::uint32_t property{0};
+    std::uint32_t count{0};
+    EXPECT_TRUE(reader.readU16(tag) && reader.readU32(size) &&
+                reader.readU32(code) && reader.readU32(capability) &&
+                reader.readU32(property) && reader.readU32(count));
+
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> page;
+    auto it = properties_.lower_bound(property);
+    while (it != properties_.end() && page.size() < count &&
+           page.size() < page_size_) {
+      page.emplace_back(*it);
+      ++it;
+    }
+
+    Tpm2Response response;
+    response.tag = kStNoSessions;
+    response.code = kRcSuccess;
+    response.payload =
+        buildPropertiesPayload(page, it != properties_.end() ? 1 : 0);
+
+    return response;
+  }
+
+  int requests{0};
+
+ private:
+  TpmProperties properties_;
+  std::size_t page_size_;
+};
+
+/// Run getCapabilityProperties against a fake TPM, counting its requests.
+Expected<TpmProperties, Tpm2Error> getFromFake(FakeTpm& tpm,
+                                               std::uint32_t first,
+                                               std::uint32_t count) {
+  return getCapabilityProperties(
+      [&tpm](const std::vector<std::uint8_t>& command) { return tpm(command); },
+      first,
+      count);
+}
+
+} // namespace
+
+TEST_F(Tpm2CommandsTests, gets_properties_in_one_request_when_they_fit) {
+  FakeTpm tpm({{0x100, 1}, {0x101, 2}}, 16);
+
+  auto result = getFromFake(tpm, 0x100, 2);
+  ASSERT_FALSE(result.isError());
+
+  const TpmProperties expected{{0x100, 1}, {0x101, 2}};
+  EXPECT_EQ(result.get(), expected);
+  EXPECT_EQ(tpm.requests, 1);
+}
+
+TEST_F(Tpm2CommandsTests, follows_more_data_across_responses) {
+  FakeTpm tpm({{0x100, 1}, {0x101, 2}, {0x102, 3}, {0x103, 4}, {0x104, 5}}, 2);
+
+  auto result = getFromFake(tpm, 0x100, 5);
+  ASSERT_FALSE(result.isError());
+
+  const TpmProperties expected{
+      {0x100, 1}, {0x101, 2}, {0x102, 3}, {0x103, 4}, {0x104, 5}};
+  EXPECT_EQ(result.get(), expected);
+  EXPECT_EQ(tpm.requests, 3);
+}
+
+TEST_F(Tpm2CommandsTests, stops_at_the_end_of_the_requested_range) {
+  // The TPM still claims more data after the second property, but those
+  // properties were not asked for.
+  FakeTpm tpm({{0x100, 1}, {0x101, 2}, {0x102, 3}, {0x200, 4}}, 1);
+
+  auto result = getFromFake(tpm, 0x100, 2);
+  ASSERT_FALSE(result.isError());
+
+  const TpmProperties expected{{0x100, 1}, {0x101, 2}};
+  EXPECT_EQ(result.get(), expected);
+  EXPECT_EQ(tpm.requests, 2);
+}
+
+TEST_F(Tpm2CommandsTests, leaves_out_properties_past_the_requested_range) {
+  // A TPM may return properties past the range; they are not reported.
+  auto result = getCapabilityProperties(
+      [](const std::vector<std::uint8_t>&)
+          -> Expected<Tpm2Response, Tpm2Error> {
+        Tpm2Response response;
+        response.tag = kStNoSessions;
+        response.payload = buildPropertiesPayload({{0x100, 1}, {0x200, 3}}, 1);
+        return response;
+      },
+      0x100,
+      2);
+  ASSERT_FALSE(result.isError());
+
+  const TpmProperties expected{{0x100, 1}};
+  EXPECT_EQ(result.get(), expected);
+}
+
+TEST_F(Tpm2CommandsTests, fails_when_more_data_brings_nothing_new) {
+  int requests{0};
+  auto result = getCapabilityProperties(
+      [&requests](const std::vector<std::uint8_t>&)
+          -> Expected<Tpm2Response, Tpm2Error> {
+        ++requests;
+        Tpm2Response response;
+        response.tag = kStNoSessions;
+        response.payload = buildPropertiesPayload({}, 1);
+        return response;
+      },
+      0x100,
+      2);
+
+  ASSERT_TRUE(result.isError());
+  EXPECT_EQ(result.getErrorCode(), Tpm2Error::MalformedResponse);
+  EXPECT_EQ(requests, 1);
+}
+
+TEST_F(Tpm2CommandsTests, gives_up_on_a_tpm_that_keeps_claiming_more_data) {
+  // One property per response over a long range: the client must stop asking
+  // well before the range is exhausted rather than follow the TPM forever.
+  TpmProperties many;
+  for (std::uint32_t property = 0x100; property < 0x100 + 1000; ++property) {
+    many.emplace(property, property);
+  }
+  FakeTpm tpm(many, 1);
+
+  auto result = getFromFake(tpm, 0x100, 1000);
+  ASSERT_TRUE(result.isError());
+  EXPECT_EQ(result.getErrorCode(), Tpm2Error::MalformedResponse);
+  EXPECT_LT(tpm.requests, 100);
+}
+
+TEST_F(Tpm2CommandsTests, passes_a_transmit_failure_through) {
+  auto result = getCapabilityProperties(
+      [](const std::vector<std::uint8_t>&)
+          -> Expected<Tpm2Response, Tpm2Error> {
+        return createError(Tpm2Error::TransmitFailed) << "write failed";
+      },
+      0x100,
+      2);
+
+  ASSERT_TRUE(result.isError());
+  EXPECT_EQ(result.getErrorCode(), Tpm2Error::TransmitFailed);
 }
 
 namespace {

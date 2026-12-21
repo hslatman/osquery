@@ -43,6 +43,11 @@ void patchCommandSize(ByteWriter& writer) {
 /// Bytes consumed by one TPMS_TAGGED_PROPERTY: property + value.
 constexpr std::size_t kTaggedPropertySize{8};
 
+/// The most GetCapability requests sent for one range of properties. Real TPMs
+/// answer the ranges this client asks for in one; this covers one that returns
+/// a single property per response for every property a caller asks for.
+constexpr int kMaxCapabilityRequests{16};
+
 } // namespace
 
 std::vector<std::uint8_t> buildGetCapability(std::uint32_t capability,
@@ -57,7 +62,7 @@ std::vector<std::uint8_t> buildGetCapability(std::uint32_t capability,
   return writer.buffer();
 }
 
-Expected<TpmProperties, Tpm2Error> parseGetCapabilityProperties(
+Expected<CapabilityPage, Tpm2Error> parseGetCapabilityProperties(
     const std::vector<std::uint8_t>& payload) {
   ByteReader reader(payload);
 
@@ -69,6 +74,13 @@ Expected<TpmProperties, Tpm2Error> parseGetCapabilityProperties(
       !reader.readU32(count)) {
     return createError(Tpm2Error::MalformedResponse)
            << "Failed to read the GetCapability response header";
+  }
+
+  // moreData is a TPMI_YES_NO.
+  if (more_data > 1) {
+    return createError(Tpm2Error::MalformedResponse)
+           << "GetCapability returned an invalid moreData: "
+           << static_cast<int>(more_data);
   }
 
   if (capability != kCapTpmProperties) {
@@ -87,7 +99,8 @@ Expected<TpmProperties, Tpm2Error> parseGetCapabilityProperties(
            << reader.remaining() / kTaggedPropertySize;
   }
 
-  TpmProperties properties;
+  CapabilityPage page;
+  page.more_data = more_data == 1;
 
   for (std::uint32_t i = 0; i < count; ++i) {
     std::uint32_t property{0};
@@ -98,10 +111,10 @@ Expected<TpmProperties, Tpm2Error> parseGetCapabilityProperties(
              << "Failed to read tagged property " << i;
     }
 
-    properties[property] = value;
+    page.properties[property] = value;
   }
 
-  return properties;
+  return page;
 }
 
 std::vector<std::uint8_t> buildReadPublic(std::uint32_t handle) {
@@ -130,16 +143,68 @@ Expected<PublicArea, Tpm2Error> parseReadPublic(
 }
 
 Expected<TpmProperties, Tpm2Error> getCapabilityProperties(
+    const Tpm2Transmit& transmit,
+    std::uint32_t first_property,
+    std::uint32_t count) {
+  // 64-bit, so a range ending past 0xFFFFFFFF cannot wrap.
+  const std::uint64_t end{std::uint64_t{first_property} + count};
+  std::uint64_t next{first_property};
+
+  TpmProperties properties;
+
+  for (int request = 0; request < kMaxCapabilityRequests; ++request) {
+    auto response =
+        transmit(buildGetCapability(kCapTpmProperties,
+                                    static_cast<std::uint32_t>(next),
+                                    static_cast<std::uint32_t>(end - next)));
+    if (response.isError()) {
+      return response.takeError();
+    }
+
+    auto page = parseGetCapabilityProperties(response.get().payload);
+    if (page.isError()) {
+      return page.takeError();
+    }
+
+    // Keep what falls in the range. A TPM may carry on past it, which also
+    // means the range is complete.
+    bool progressed{false};
+    bool past_end{false};
+    for (const auto& property : page.get().properties) {
+      if (property.first >= end) {
+        past_end = true;
+      } else if (property.first >= next) {
+        properties.insert(property);
+        next = std::uint64_t{property.first} + 1;
+        progressed = true;
+      }
+    }
+
+    if (!page.get().more_data || past_end || next >= end) {
+      return properties;
+    }
+
+    if (!progressed) {
+      return createError(Tpm2Error::MalformedResponse)
+             << "GetCapability claims more properties but returned none";
+    }
+  }
+
+  return createError(Tpm2Error::MalformedResponse)
+         << "GetCapability properties still incomplete after "
+         << kMaxCapabilityRequests << " requests";
+}
+
+Expected<TpmProperties, Tpm2Error> getCapabilityProperties(
     const Tpm2Device& device,
     std::uint32_t first_property,
     std::uint32_t count) {
-  auto response = device.transmit(
-      buildGetCapability(kCapTpmProperties, first_property, count));
-  if (response.isError()) {
-    return response.takeError();
-  }
-
-  return parseGetCapabilityProperties(response.get().payload);
+  return getCapabilityProperties(
+      [&device](const std::vector<std::uint8_t>& command) {
+        return device.transmit(command);
+      },
+      first_property,
+      count);
 }
 
 Expected<PublicArea, Tpm2Error> readPublic(const Tpm2Device& device,

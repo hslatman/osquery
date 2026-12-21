@@ -10,6 +10,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <vector>
 
@@ -27,9 +28,17 @@ std::vector<std::uint8_t> buildGetCapability(std::uint32_t capability,
                                              std::uint32_t property,
                                              std::uint32_t count);
 
+/// One TPM2_GetCapability response for TPM_CAP_TPM_PROPERTIES.
+struct CapabilityPage final {
+  TpmProperties properties;
+
+  /// The TPM has more properties than it returned.
+  bool more_data{false};
+};
+
 /// Decode the payload of a TPM2_GetCapability response for
 /// TPM_CAP_TPM_PROPERTIES. Pure.
-Expected<TpmProperties, Tpm2Error> parseGetCapabilityProperties(
+Expected<CapabilityPage, Tpm2Error> parseGetCapabilityProperties(
     const std::vector<std::uint8_t>& payload);
 
 /// Assemble a TPM2_ReadPublic command for one object handle. Pure.
@@ -39,7 +48,23 @@ std::vector<std::uint8_t> buildReadPublic(std::uint32_t handle);
 Expected<PublicArea, Tpm2Error> parseReadPublic(
     const std::vector<std::uint8_t>& payload);
 
-/// Read count consecutive properties starting at first_property.
+/// Sends one command and returns its response.
+using Tpm2Transmit = std::function<Expected<Tpm2Response, Tpm2Error>(
+    const std::vector<std::uint8_t>&)>;
+
+/**
+ * @brief Read count consecutive properties starting at first_property.
+ *
+ * A TPM may return fewer properties than asked for and set moreData, so this
+ * keeps asking from the property after the last one returned until the range
+ * is complete, the TPM has no more, or it has sent a bounded number of
+ * requests. Properties past the range are left out.
+ */
+Expected<TpmProperties, Tpm2Error> getCapabilityProperties(
+    const Tpm2Transmit& transmit,
+    std::uint32_t first_property,
+    std::uint32_t count);
+
 Expected<TpmProperties, Tpm2Error> getCapabilityProperties(
     const Tpm2Device& device,
     std::uint32_t first_property,
