@@ -172,6 +172,16 @@ function(generateOsqueryUtilsUtilstestsTest)
     tests/siphash.cpp
   )
 
+  if(DEFINED PLATFORM_LINUX)
+    list(APPEND source_files
+      tests/linux/tpm2_marshal_tests.cpp
+      tests/linux/tpm2_device_tests.cpp
+      tests/linux/tpm2_public_area_tests.cpp
+      tests/linux/tpm2_commands_tests.cpp
+      tests/linux/tpm2_nv_tests.cpp
+    )
+  endif()
+
   if(DEFINED PLATFORM_WINDOWS)
     list(APPEND source_files
       tests/windows/env.cpp
@@ -194,6 +204,12 @@ function(generateOsqueryUtilsUtilstestsTest)
     osquery_utils_system_env
     thirdparty_googletest
   )
+
+  if(DEFINED PLATFORM_LINUX)
+    target_link_libraries(osquery_utils_utilstests-test PRIVATE
+      osquery_utils_linux_tpm2
+    )
+  endif()
 endfunction()
 
 osqueryUtilsMain()

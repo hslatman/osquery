@@ -13,6 +13,7 @@ function(generateOsqueryTablesSystemTestsMergedtestsTest)
   set(source_files
     npm_packages_tests.cpp
     system_tables_tests.cpp
+    tpm_ek_tests.cpp
   )
 
   if(DEFINED PLATFORM_POSIX)
@@ -50,6 +51,7 @@ function(generateOsqueryTablesSystemTestsMergedtestsTest)
       linux/rpm_packages_tests.cpp
       linux/secureboot_certificates_tests.cpp
       linux/selinux_settings_tests.cpp
+      linux/tpm_info_tests.cpp
       linux/usb_devices_tests.cpp
       linux/yum_sources_tests.cpp
     )

@@ -1,0 +1,19 @@
+table_name("tpm_endorsement_keys")
+description("TPM endorsement key public keys. One row per endorsement key; a TPM 2.0 device normally has both an RSA and an ECC key. Note that an endorsement key is a permanent, globally unique hardware identifier.")
+schema([
+  Column("algorithm", TEXT, "Key algorithm: rsa or ecc"),
+  Column("key_size", INTEGER, "Modulus bits for RSA, curve bits for ECC"),
+  Column("curve", TEXT, "Elliptic curve name; empty for RSA"),
+  Column("handle", TEXT, "Persistent TPM handle the key was read from; empty when not applicable"),
+  Column("public_key", TEXT, "PEM-encoded SubjectPublicKeyInfo"),
+  Column("public_key_sha256", TEXT, "SHA-256 of the DER SubjectPublicKeyInfo"),
+  Column("source", TEXT, "Where the key was obtained: persistent_handle, nv_certificate, or pcp"),
+])
+extended_schema(LINUX, [
+  Column("device", TEXT, "Kernel name of the TPM the key belongs to, such as tpm0"),
+])
+implementation("tpm_endorsement_keys@genTpmEndorsementKeys")
+examples([
+  "select * from tpm_endorsement_keys",
+  "select algorithm, public_key_sha256 from tpm_endorsement_keys",
+])
