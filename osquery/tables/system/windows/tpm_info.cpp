@@ -46,33 +46,33 @@ QueryData genTpmInfo(QueryContext& context) {
   if (exp_wmi_request.isError()) {
     const auto& error = exp_wmi_request.getError();
 
-    LOG(ERROR) << "tpm_info: The following WMI query could not be constructed: "
-               << class_namespace << ":" << kWin32TpmQuery << ". "
-               << error.getMessage();
+    VLOG(1) << "tpm_info: The following WMI query could not be constructed: "
+            << class_namespace << ":" << kWin32TpmQuery << ". "
+            << error.getMessage();
 
     return {};
   }
 
   auto wmi_request = exp_wmi_request.take();
   if (!wmi_request.getStatus().ok()) {
-    LOG(ERROR) << "tpm_info: The following WMI query has failed: "
-               << kWin32TpmQuery;
+    VLOG(1) << "tpm_info: The following WMI query has failed: "
+            << kWin32TpmQuery;
 
     return {};
   }
 
   const auto& wmi_item_list = wmi_request.results();
   if (wmi_item_list.empty()) {
-    LOG(ERROR) << "tpm_info: The following WMI query did not return any item: "
-               << kWin32TpmQuery;
+    VLOG(1) << "tpm_info: The following WMI query did not return any item: "
+            << kWin32TpmQuery;
 
     return {};
   }
 
   if (wmi_item_list.size() != 1) {
-    LOG(ERROR) << "tpm_info: The following WMI query returned an "
-                  "unexpected number of items: "
-               << kWin32TpmQuery << ". Only the first result will be returned";
+    VLOG(1) << "tpm_info: The following WMI query returned an "
+               "unexpected number of items: "
+            << kWin32TpmQuery << ". Only the first result will be returned";
   }
 
   const auto& wmi_item = wmi_item_list.back();
@@ -82,7 +82,7 @@ QueryData genTpmInfo(QueryContext& context) {
   long manufacturer_id{};
   auto status = wmi_item.GetLong("ManufacturerId", manufacturer_id);
   if (!status.ok()) {
-    LOG(ERROR) << "tpm_info: Failed to acquire the ManufacturerId WMI property";
+    VLOG(1) << "tpm_info: Failed to acquire the ManufacturerId WMI property";
 
     manufacturer_id = -1;
   }
@@ -96,8 +96,8 @@ QueryData genTpmInfo(QueryContext& context) {
     std::string string_buffer;
     status = wmi_item.GetString(property_name, string_buffer);
     if (!status.ok()) {
-      LOG(ERROR) << "tpm_info: Failed to acquire the " << property_name
-                 << " WMI property";
+      VLOG(1) << "tpm_info: Failed to acquire the " << property_name
+              << " WMI property";
 
       string_buffer.clear();
     }
@@ -118,7 +118,7 @@ QueryData genTpmInfo(QueryContext& context) {
         bool boolean_value{};
         status = method_result.GetBool(method_name, boolean_value);
         if (!status.ok()) {
-          LOG(ERROR)
+          VLOG(1)
               << "tpm_info: Failed to read the output of the following method: "
               << method_name;
 
@@ -128,8 +128,8 @@ QueryData genTpmInfo(QueryContext& context) {
         value = boolean_value ? 1 : 0;
 
       } else {
-        LOG(ERROR) << "tpm_info: Failed to execute the following method: "
-                   << method_name;
+        VLOG(1) << "tpm_info: Failed to execute the following method: "
+                << method_name;
         value = 0;
       }
     }
