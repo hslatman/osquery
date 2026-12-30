@@ -13,40 +13,22 @@
 #include <vector>
 
 #include <boost/algorithm/hex.hpp>
-#include <boost/endian/conversion.hpp>
 #include <gtest/gtest.h>
 
 #include <osquery/tables/system/linux/tpm_info.h>
+#include <osquery/utils/linux/tpm2/constants.h>
+#include <osquery/utils/linux/tpm2/device.h>
 
 namespace osquery {
 namespace tables {
 
 namespace {
 
-void putUint32(std::string& out, std::uint32_t value) {
-  unsigned char bytes[4];
-  boost::endian::store_big_u32(bytes, value);
-  out.append(reinterpret_cast<const char*>(bytes), sizeof(bytes));
-}
+using tpm2::TpmProperties;
 
-/// A TPM2_GetCapability(TPM_CAP_TPM_PROPERTIES) response holding `properties`.
-std::string propertiesResponse(
-    const std::vector<std::pair<std::uint32_t, std::uint32_t>>& properties,
-    bool more_data = false,
-    std::uint32_t rc = 0) {
-  std::string body;
-  body.push_back(more_data ? 1 : 0);
-  putUint32(body, 6); // TPM_CAP_TPM_PROPERTIES
-  putUint32(body, static_cast<std::uint32_t>(properties.size()));
-  for (const auto& property : properties) {
-    putUint32(body, property.first);
-    putUint32(body, property.second);
-  }
-
-  std::string response{"\x80\x01", 2}; // TPM_ST_NO_SESSIONS
-  putUint32(response, static_cast<std::uint32_t>(10 + body.size()));
-  putUint32(response, rc);
-  return response + body;
+TpmProperties properties(
+    const std::vector<std::pair<std::uint32_t, std::uint32_t>>& list) {
+  return {list.begin(), list.end()};
 }
 
 /// The fixed properties swtpm 0.10.2 reports, as tpm2_getcap shows them.
@@ -68,9 +50,7 @@ const std::vector<std::pair<std::uint32_t, std::uint32_t>> kSwtpmFixed{
 };
 
 /// swtpm 0.10.2 (Fedora 44, aarch64), answering
-/// GetCapability(TPM_CAP_TPM_PROPERTIES, 0x100, 0x80) and (0x200, 2). tpm_info
-/// now asks for only the 13 fixed properties it uses, but this longer answer
-/// is still a valid one to that request.
+/// GetCapability(TPM_CAP_TPM_PROPERTIES, 0x100, 0x80) and (0x200, 2).
 const std::string kSwtpmFixedResponseHex =
     "8001000001830000000000000000060000002e00000100322e30000000010100"
     "00000000000102000000b7000001030000001900000104000007e80000010549"
@@ -89,38 +69,26 @@ const std::string kSwtpmVarResponseHex =
     "8001000000230000000001000000060000000200000200000004000000020180"
     "00000f";
 
-std::string fromHex(const std::string& hex) {
-  // Throws on an odd-length or non-hex string, so a damaged recording fails
-  // the test instead of parsing as something else.
-  return boost::algorithm::unhex(hex);
-}
-
-Tpm2Properties parse(const std::string& response) {
-  Tpm2Properties properties;
-  bool more_data = false;
-  EXPECT_TRUE(
-      tpm2ParsePropertiesResponse(response, properties, more_data).ok());
-  return properties;
+/// Parse a recorded GetCapability response, adding its properties.
+void parseRecording(const std::string& hex, TpmProperties& properties) {
+  // unhex throws on an odd-length or non-hex string, so a damaged recording
+  // fails the test instead of parsing as something else.
+  const auto bytes = boost::algorithm::unhex(hex);
+  auto response =
+      tpm2::parseResponse({bytes.begin(), bytes.end()}, tpm2::kStNoSessions);
+  ASSERT_FALSE(response.isError());
+  auto page = tpm2::parseGetCapabilityProperties(response.get().payload);
+  ASSERT_FALSE(page.isError());
+  properties.insert(page.get().properties.begin(), page.get().properties.end());
 }
 
 } // namespace
 
 class TpmInfoTests : public testing::Test {};
 
-TEST_F(TpmInfoTests, get_properties_command) {
-  EXPECT_EQ(tpm2GetPropertiesCommand(kTpm2PtFixed, 0x80),
-            std::string("\x80\x01"
-                        "\x00\x00\x00\x16"
-                        "\x00\x00\x01\x7A"
-                        "\x00\x00\x00\x06"
-                        "\x00\x00\x01\x00"
-                        "\x00\x00\x00\x80",
-                        22));
-}
-
 TEST_F(TpmInfoTests, tpm2_fixed_properties) {
   Row row;
-  tpm2PropertiesToRow(parse(propertiesResponse(kSwtpmFixed)), row);
+  tpm2PropertiesToRow(properties(kSwtpmFixed), row);
 
   EXPECT_EQ(row["spec_version"], "2.0, 0, 1.83");
   EXPECT_EQ(row["manufacturer_id"], "1229081856");
@@ -138,7 +106,7 @@ TEST_F(TpmInfoTests, tpm2_hardware_style_values) {
   // Values shaped like an Infineon SLB9670's: a vendor string that ends in a
   // NUL, and a firmware version whose low 16-bit part is 0.
   Row row;
-  tpm2PropertiesToRow(parse(propertiesResponse({
+  tpm2PropertiesToRow(properties({
                           {0x100, 0x322E3000},
                           {0x101, 0},
                           {0x102, 0x74}, // 1.16
@@ -149,7 +117,7 @@ TEST_F(TpmInfoTests, tpm2_hardware_style_values) {
                           {0x109, 0},
                           {0x10B, 0x00070055},
                           {0x10C, 0x11CB0000},
-                      })),
+                      }),
                       row);
 
   EXPECT_EQ(row["spec_version"], "2.0, 0, 1.16");
@@ -162,10 +130,10 @@ TEST_F(TpmInfoTests, tpm2_hardware_style_values) {
 TEST_F(TpmInfoTests, tpm2_state_properties) {
   auto state = [](std::uint32_t permanent, std::uint32_t startup_clear) {
     Row row;
-    tpm2PropertiesToRow(parse(propertiesResponse({
+    tpm2PropertiesToRow(properties({
                             {0x200, permanent},
                             {0x201, startup_clear},
-                        })),
+                        }),
                         row);
     return row;
   };
@@ -187,19 +155,9 @@ TEST_F(TpmInfoTests, tpm2_state_properties) {
 }
 
 TEST_F(TpmInfoTests, swtpm_recorded_responses) {
-  Tpm2Properties properties;
-  bool more_data = true;
-  ASSERT_TRUE(tpm2ParsePropertiesResponse(
-                  fromHex(kSwtpmFixedResponseHex), properties, more_data)
-                  .ok());
-  EXPECT_FALSE(more_data);
-  EXPECT_EQ(properties.size(), 46U);
-
-  // The state properties come with moreData set: the TPM has more after them.
-  ASSERT_TRUE(tpm2ParsePropertiesResponse(
-                  fromHex(kSwtpmVarResponseHex), properties, more_data)
-                  .ok());
-  EXPECT_TRUE(more_data);
+  TpmProperties properties;
+  parseRecording(kSwtpmFixedResponseHex, properties);
+  parseRecording(kSwtpmVarResponseHex, properties);
 
   Row row;
   tpm2PropertiesToRow(properties, row);
@@ -210,219 +168,8 @@ TEST_F(TpmInfoTests, swtpm_recorded_responses) {
   EXPECT_EQ(row["manufacturer_version"], "8228.293.18.0");
   EXPECT_EQ(row["enabled"], "1");
   EXPECT_EQ(row["activated"], "1");
-  // TPM2_PT_PERMANENT is 0x4: lockoutAuthSet, but no owner authorization.
+  // TPM2_PT_PERMANENT is 0x400: tpmGeneratedEPS, but no owner authorization.
   EXPECT_EQ(row["owned"], "0");
-}
-
-TEST_F(TpmInfoTests, read_properties_from_recorded_tpm) {
-  std::vector<std::string> commands;
-  auto const tpm = [&commands](const std::string& command,
-                               std::string& response) {
-    commands.push_back(command);
-    response = fromHex(
-        command == tpm2GetPropertiesCommand(kTpm2PtFixed, kTpm2PtFixedCount)
-            ? kSwtpmFixedResponseHex
-            : kSwtpmVarResponseHex);
-    return Status::success();
-  };
-
-  Tpm2Properties properties;
-  ASSERT_TRUE(
-      tpm2ReadProperties(tpm, kTpm2PtFixed, kTpm2PtFixedCount, properties)
-          .ok());
-  ASSERT_TRUE(tpm2ReadProperties(tpm, kTpm2PtVar, 2, properties).ok());
-
-  // Neither the properties past 0x10C in the first response nor moreData on
-  // the state properties leads to another request: both ranges are complete.
-  EXPECT_EQ(commands.size(), 2U);
-  EXPECT_EQ(properties.size(), 15U);
-}
-
-TEST_F(TpmInfoTests, read_properties_in_parts) {
-  // A TPM that returns at most two properties per response.
-  std::vector<std::uint32_t> starts;
-  auto const tpm = [&starts](const std::string& command,
-                             std::string& response) {
-    std::uint32_t first = 0;
-    for (std::size_t i = 14; i < 18; ++i) {
-      first = (first << 8) | static_cast<unsigned char>(command[i]);
-    }
-    starts.push_back(first);
-    std::vector<std::pair<std::uint32_t, std::uint32_t>> batch;
-    for (auto tag = first; tag < first + 2 && tag <= 0x104; ++tag) {
-      batch.emplace_back(tag, tag * 10);
-    }
-    response = propertiesResponse(batch, first + 2 <= 0x104);
-    return Status::success();
-  };
-
-  Tpm2Properties properties;
-  ASSERT_TRUE(tpm2ReadProperties(tpm, kTpm2PtFixed, 0x80, properties).ok());
-  EXPECT_EQ(starts, (std::vector<std::uint32_t>{0x100, 0x102, 0x104}));
-  EXPECT_EQ(properties.size(), 5U);
-  EXPECT_EQ(properties[0x104], 0x104U * 10);
-}
-
-TEST_F(TpmInfoTests, read_properties_stops_past_the_range) {
-  // The TPM carries on into the next group, and claims more data.
-  int requests = 0;
-  auto const tpm = [&requests](const std::string&, std::string& response) {
-    ++requests;
-    response = propertiesResponse({{0x100, 1}, {0x101, 2}, {0x200, 3}}, true);
-    return Status::success();
-  };
-
-  Tpm2Properties properties;
-  ASSERT_TRUE(tpm2ReadProperties(tpm, kTpm2PtFixed, 0x80, properties).ok());
-  EXPECT_EQ(requests, 1);
-  EXPECT_EQ(properties.size(), 2U);
-  EXPECT_EQ(properties.count(0x200), 0U);
-}
-
-TEST_F(TpmInfoTests, read_properties_fails_without_progress) {
-  // A TPM that always claims more data but keeps returning the same property.
-  int requests = 0;
-  auto const tpm = [&requests](const std::string&, std::string& response) {
-    ++requests;
-    response = propertiesResponse({{0x100, 1}}, true);
-    return Status::success();
-  };
-
-  Tpm2Properties properties;
-  EXPECT_FALSE(tpm2ReadProperties(tpm, kTpm2PtFixed, 0x80, properties).ok());
-  EXPECT_EQ(requests, 2);
-  EXPECT_EQ(properties.size(), 1U);
-}
-
-TEST_F(TpmInfoTests, read_properties_fails_when_the_budget_runs_out) {
-  // A TPM that returns one property per response, always with moreData set,
-  // over a range longer than the request budget.
-  int requests = 0;
-  auto const tpm = [&requests](const std::string& command,
-                               std::string& response) {
-    ++requests;
-    std::uint32_t first = 0;
-    for (std::size_t i = 14; i < 18; ++i) {
-      first = (first << 8) | static_cast<unsigned char>(command[i]);
-    }
-    response = propertiesResponse({{first, first}}, true);
-    return Status::success();
-  };
-
-  Tpm2Properties properties;
-  EXPECT_FALSE(tpm2ReadProperties(tpm, kTpm2PtFixed, 0x80, properties).ok());
-  EXPECT_EQ(requests, 16);
-  // What did come back is kept.
-  EXPECT_EQ(properties.size(), 16U);
-
-  // The same TPM is read in full when the range fits the budget, as the
-  // properties tpm_info uses do.
-  requests = 0;
-  properties.clear();
-  EXPECT_TRUE(
-      tpm2ReadProperties(tpm, kTpm2PtFixed, kTpm2PtFixedCount, properties)
-          .ok());
-  EXPECT_EQ(requests, 13);
-  EXPECT_EQ(properties.size(), 13U);
-}
-
-TEST_F(TpmInfoTests, read_properties_keeps_earlier_results_on_error) {
-  // The first response succeeds and claims more data; the next request fails.
-  int requests = 0;
-  auto const tpm = [&requests](const std::string&, std::string& response) {
-    if (++requests > 1) {
-      return Status::failure("read failed");
-    }
-    response = propertiesResponse({{0x100, 1}, {0x101, 2}}, true);
-    return Status::success();
-  };
-
-  Tpm2Properties properties;
-  EXPECT_FALSE(tpm2ReadProperties(tpm, kTpm2PtFixed, 0x80, properties).ok());
-  EXPECT_EQ(requests, 2);
-  EXPECT_EQ(properties, (Tpm2Properties{{0x100, 1}, {0x101, 2}}));
-}
-
-TEST_F(TpmInfoTests, read_properties_reports_transport_errors) {
-  auto const tpm = [](const std::string&, std::string&) {
-    return Status::failure("write failed");
-  };
-  Tpm2Properties properties;
-  EXPECT_FALSE(tpm2ReadProperties(tpm, kTpm2PtFixed, 0x80, properties).ok());
-  EXPECT_TRUE(properties.empty());
-}
-
-TEST_F(TpmInfoTests, more_data) {
-  Tpm2Properties properties;
-  bool more_data = false;
-  ASSERT_TRUE(tpm2ParsePropertiesResponse(
-                  propertiesResponse({{0x100, 1}}, true), properties, more_data)
-                  .ok());
-  EXPECT_TRUE(more_data);
-  EXPECT_EQ(properties.size(), 1U);
-}
-
-TEST_F(TpmInfoTests, malformed_responses_add_nothing) {
-  auto const good = propertiesResponse(kSwtpmFixed);
-
-  auto rejects = [](const std::string& response) {
-    Tpm2Properties properties;
-    bool more_data = true;
-    auto status = tpm2ParsePropertiesResponse(response, properties, more_data);
-    EXPECT_TRUE(properties.empty());
-    EXPECT_FALSE(more_data);
-    return !status.ok();
-  };
-
-  EXPECT_TRUE(rejects(""));
-  EXPECT_TRUE(rejects(good.substr(0, 9)));
-  // truncated, so the size no longer matches the header
-  EXPECT_TRUE(rejects(good.substr(0, good.size() - 4)));
-  // an error code (TPM_RC_FAILURE)
-  EXPECT_TRUE(rejects(propertiesResponse(kSwtpmFixed, false, 0x101)));
-  // a header-only success response
-  EXPECT_TRUE(rejects(propertiesResponse({}).substr(0, 10).replace(
-      5, 1, std::string(1, '\x0A'))));
-
-  // a different capability
-  auto other = good;
-  other[14] = 0x05;
-  EXPECT_TRUE(rejects(other));
-
-  // more properties claimed than the response holds
-  auto overclaimed = good;
-  overclaimed[18] = 0x7F;
-  EXPECT_TRUE(rejects(overclaimed));
-
-  // fewer properties claimed than the response holds
-  auto underclaimed = good;
-  underclaimed[18] = static_cast<char>(underclaimed[18] - 1);
-  EXPECT_TRUE(rejects(underclaimed));
-
-  // bytes after the last property, with the header size covering them
-  auto trailing = good + std::string(4, '\0');
-  trailing[5] = static_cast<char>(trailing[5] + 4);
-  EXPECT_TRUE(rejects(trailing));
-
-  // a tag other than TPM_ST_NO_SESSIONS (here TPM_ST_SESSIONS)
-  auto sessions = good;
-  sessions[1] = 0x02;
-  EXPECT_TRUE(rejects(sessions));
-
-  // a moreData value other than 0 or 1
-  auto bad_more_data = good;
-  bad_more_data[10] = 0x02;
-  EXPECT_TRUE(rejects(bad_more_data));
-}
-
-TEST_F(TpmInfoTests, empty_property_list) {
-  Tpm2Properties properties;
-  bool more_data = true;
-  ASSERT_TRUE(
-      tpm2ParsePropertiesResponse(propertiesResponse({}), properties, more_data)
-          .ok());
-  EXPECT_TRUE(properties.empty());
-  EXPECT_FALSE(more_data);
 }
 
 TEST_F(TpmInfoTests, missing_properties) {

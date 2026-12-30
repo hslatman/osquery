@@ -299,6 +299,7 @@ function(generateOsqueryTablesSystemSystemtable)
   if(DEFINED PLATFORM_LINUX)
     target_link_libraries(osquery_tables_system_systemtable PUBLIC
       osquery_utils_linux
+      osquery_utils_linux_tpm2
       osquery_utils_system_boottime
       thirdparty_libdevmapper
       thirdparty_libcryptsetup
